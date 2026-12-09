@@ -73,8 +73,8 @@ const T = {
   runRecommender: 'See which captures are ready for the data recommender and run it.',
   // After change (PRD copy)
   labelCounts: 'Labels drawn per class on this folder’s annotated images, and how many images mark a class absent or bypass a module.',
-  countsLabels: 'Labels drawn on annotated images. Data Recommender-only labels aren’t counted.',
-  countsAbsent: 'Annotated images where this class is marked absent. The model is shown them as images without this class.',
+  countsLabels: 'Labels drawn on annotated images, leaving out images where this module is bypassed. Data Recommender-only labels aren’t counted.',
+  countsAbsent: 'Annotated images where this class is marked absent, leaving out images where this module is bypassed. The model is shown them as images without this class.',
   countsBypassed: 'Annotated images this module’s model doesn’t learn from.',
 };
 

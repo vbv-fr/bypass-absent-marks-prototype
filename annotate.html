@@ -40,11 +40,11 @@ const SEG = ['Paratha_OK', 'Paratha_Undercooked', 'Paratha_Overcooked'];
 const folderHas = (c) => FOLDER.classes.includes(c);
 
 /* ---------- Copy (brief, exact) ---------- */
-const RULE_TIP = 'Every class of this image’s folder needs a label or an Absent mark, unless its module is bypassed. When the folder has several IC classes of one module, one of them is enough.';
-const BYPASS_TIP = 'This module’s model won’t learn from this image, even if labels are drawn. Bypass stays on for the next images until you switch it off.';
+const RULE_TIP = 'Every class of this image’s folder needs a label or an Absent mark, unless its modules are bypassed or have nothing to label. When the folder has several classes of one IC class list, one of them is enough.';
+const BYPASS_TIP = 'This module’s model won’t learn from this image, even if labels are drawn. Save & Next keeps it on for the next images until you switch it off.';
 const absentTip = (c) => `No ${c} on this image. The model is still shown this image, as one without ${c}.`;
 const ABSENT_OFF_TIP = 'Delete its labels on this image to mark it absent.';
-const REST_TIP = 'Marks every class of this module with no labels on this image as absent.';
+const REST_TIP = 'Marks absent every class of this module that is in this image’s folder, can be absent and has no labels on this image.';
 const NA_TIP = 'Paratha is marked absent on this image.';
 const BLOCKED_TOAST = 'Complete the highlighted modules.';
 const COPY_TIP_AFTER = 'Copies the selected modules’ labels, absent marks and Bypass (on or off) from the source image.';
@@ -132,7 +132,7 @@ function incomplete(i) {                                                     // 
   return MODS.filter((mod) => {
     const cls = mod.classes.filter(folderHas);
     if (!cls.length || m.bypass.includes(mod.name)) return false;
-    if (mod.parentClass && m.absent.includes(mod.parentClass)) return false;
+    if (mod.parentClass && (m.absent.includes(mod.parentClass) || !drawnOf(i).boxes.some((b) => b.cls === mod.parentClass))) return false;   // nothing to label: its parent class has no label
     if (mod.kind === 'IC') return !cls.some((c) => isDrawn(i, c));
     return !cls.every((c) => isDrawn(i, c) || m.absent.includes(c));
   }).map((mod) => mod.name);

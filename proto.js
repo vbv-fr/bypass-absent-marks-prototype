@@ -147,11 +147,13 @@ CRA.icTagsOf = (i) => {
   return cycle[i % 4];
 };
 CRA.marksFor = () => Object.assign(CRA.baseMarks(), CRA.load().marks || {});
-/* Counts for one Level 3 date folder: { images, annotated, rows: [{ module, cls, labels, absent }], bypass: { module: n } } */
+/* Counts for one Level 3 date folder: { images, annotated, rows: [{ module, cls, labels, absent }], bypass: { module: n }, none: { module: n } }
+   absent counts only images where the class's module isn't bypassed; none = images (module not bypassed) whose parent class is marked absent. */
 CRA.dateCounts = (date) => {
   const isDemo = date.id === 'mixed-0612-0812';
   const marks = isDemo ? CRA.marksFor() : null;
-  const absentOf = (cls) => isDemo ? Object.values(marks).filter((x) => (x.absent || []).includes(cls)).length : ((date.absent || {})[cls] || 0);
+  const absentOf = (cls) => isDemo ? Object.values(marks).filter((x) => (x.absent || []).includes(cls) && !(x.bypass || []).includes((CRA.moduleOf(cls) || {}).name)).length : ((date.absent || {})[cls] || 0);
+  const noneOf = (mod) => isDemo && mod.parentClass ? Object.values(marks).filter((x) => (x.absent || []).includes(mod.parentClass) && !(x.bypass || []).includes(mod.name)).length : 0;
   const bypassOf = (mod) => isDemo ? Object.values(marks).filter((x) => (x.bypass || []).includes(mod)).length : ((date.bypass || {})[mod] || 0);
   const rows = [];
   CRA.MODULES.forEach((mod) => mod.classes.forEach((cls) => {
@@ -159,12 +161,13 @@ CRA.dateCounts = (date) => {
     rows.push({ module: mod.name, cls, labels: date.labels[cls] || 0, absent: absentOf(cls) });
   }));
   const bypass = {};
-  CRA.MODULES.forEach((mod) => { bypass[mod.name] = bypassOf(mod.name); });
-  return { images: date.images, annotated: date.annotated, rows, bypass };
+  const none = {};
+  CRA.MODULES.forEach((mod) => { bypass[mod.name] = bypassOf(mod.name); none[mod.name] = noneOf(mod); });
+  return { images: date.images, annotated: date.annotated, rows, bypass, none };
 };
 /* Sum counts over several date folders (Level 2 / Level 1 rows, or a training selection). */
 CRA.sumCounts = (dates) => {
-  const out = { images: 0, annotated: 0, rows: [], bypass: {} };
+  const out = { images: 0, annotated: 0, rows: [], bypass: {}, none: {} };
   const byKey = {};
   dates.forEach((d) => {
     const c = CRA.dateCounts(d);
@@ -175,6 +178,7 @@ CRA.sumCounts = (dates) => {
       byKey[k].labels += r.labels; byKey[k].absent += r.absent;
     });
     Object.entries(c.bypass).forEach(([m, n]) => { out.bypass[m] = (out.bypass[m] || 0) + n; });
+    Object.entries(c.none).forEach(([m, n]) => { out.none[m] = (out.none[m] || 0) + n; });
   });
   return out;
 };

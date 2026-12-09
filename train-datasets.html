@@ -59,9 +59,9 @@ const COPY = {
   noImages: 'This folder has no images.',
   notAnnotated: 'This folder doesn’t have all images annotated.',
   // After change (PRD)
-  learnsFrom: (m) => `Images in the selected folders, minus those where ${m} is bypassed.`,
-  labels: 'Labels drawn on annotated images. Data Recommender-only labels aren’t counted.',
-  markedAbsent: 'Annotated images where this class is marked absent. The model is shown them as images without this class.',
+  learnsFrom: (m) => `Images in the selected folders, minus those where ${m} is bypassed or has nothing to label.`,
+  labels: 'Labels drawn on annotated images, leaving out images where this module is bypassed. Data Recommender-only labels aren’t counted.',
+  markedAbsent: 'Annotated images where this class is marked absent, leaving out images where this module is bypassed. The model is shown them as images without this class.',
   bypassed: 'Annotated images this module’s model doesn’t learn from.',
 };
 
@@ -331,13 +331,13 @@ const todayError = (roots) => {
 const selectedDates = (roots) => allDates(roots).filter((d) => UI.sel.has(d.id));
 const learnsFrom = (roots, mod) => {
   const c = CRA.sumCounts(selectedDates(roots));
-  return { n: c.images - (c.bypass[mod.name] || 0), of: c.images };
+  return { n: c.images - (c.bypass[mod.name] || 0) - (c.none[mod.name] || 0), of: c.images };
 };
 const afterError = (roots) => {
   if (!UI.sel.size) return anyValid(roots) ? 'Select at least one dataset for each Capture' : 'Annotated Images are missing in some captures. Please check.';
   const c = CRA.sumCounts(selectedDates(roots));
   for (const m of MODEL.modules) {
-    if (c.images - (c.bypass[m.name] || 0) <= 0) return `${m.name} has no images to learn from in the selected folders.`;
+    if (c.images - (c.bypass[m.name] || 0) - (c.none[m.name] || 0) <= 0) return `${m.name} has no images to learn from in the selected folders.`;
   }
   for (const m of MODEL.modules) {
     for (const cls of m.classes) {

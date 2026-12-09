@@ -709,6 +709,12 @@ const renderPortal = () => {
 const addable = (f) => {
   const left = new Set(st.folders.map((x) => keyOf(x.classes)));
   const out = new Set();
+  // After change: a folder made with Create your own folders, and every folder while the list can't be built,
+  // is offered only the classes that keep it allowed by the recipe rules.
+  if (AFTER && (f.custom || !HAS_COMBOS)) {
+    ID_ORDER.forEach((x) => { if (!f.classes.includes(x) && isPossible([...f.classes, x]) && !left.has(keyOf([...f.classes, x]))) out.add(x); });
+    return [...out].sort((a, b) => a.localeCompare(b));
+  }
   (HAS_COMBOS ? COMBOS : []).forEach((c) => {
     if (!f.classes.every((x) => c.classes.includes(x))) return;
     c.classes.forEach((x) => { if (!f.classes.includes(x) && !left.has(keyOf([...f.classes, x]))) out.add(x); });
