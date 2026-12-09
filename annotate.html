@@ -40,11 +40,10 @@ const SEG = ['Paratha_OK', 'Paratha_Undercooked', 'Paratha_Overcooked'];
 const folderHas = (c) => FOLDER.classes.includes(c);
 
 /* ---------- Copy (brief, exact) ---------- */
-const RULE_TIP = 'Every class of this image’s folder needs a label or an Absent mark, unless its modules are bypassed or have nothing to label. When the folder has several classes of one IC class list, one of them is enough.';
-const BYPASS_TIP = 'This module’s model won’t learn from this image, even if labels are drawn. Save & Next keeps it on for the next images until you switch it off.';
+const RULE_TIP = 'Every class of this image’s folder needs a label or an Absent mark, unless its modules are bypassed or Not applicable. When the folder has several classes of one IC class list, one of them is enough.';
+const BYPASS_TIP = 'This module’s model won’t learn from this image, even if labels are drawn. Save & Next keeps it on for the next images not annotated yet, until you switch it off.';
 const absentTip = (c) => `No ${c} on this image. The model is still shown this image, as one without ${c}.`;
-const ABSENT_OFF_TIP = 'Delete its labels on this image to mark it absent.';
-const REST_TIP = 'Marks absent every class of this module that is in this image’s folder, can be absent and has no labels on this image.';
+const MARK_TIP = 'Records this image as reviewed with no objects present. Use it for genuine absent cases, not for images you have not looked at.'; // tooltips.ts annotate.markAnnotated
 const NA_TIP = 'Paratha is marked absent on this image.';
 const BLOCKED_TOAST = 'Complete the highlighted modules.';
 const COPY_TIP_AFTER = 'Copies the selected modules’ labels, absent marks and Bypass (on or off) from the source image.';
@@ -132,7 +131,7 @@ function incomplete(i) {                                                     // 
   return MODS.filter((mod) => {
     const cls = mod.classes.filter(folderHas);
     if (!cls.length || m.bypass.includes(mod.name)) return false;
-    if (mod.parentClass && (m.absent.includes(mod.parentClass) || !drawnOf(i).boxes.some((b) => b.cls === mod.parentClass))) return false;   // nothing to label: its parent class has no label
+    if (mod.parentClass && m.absent.includes(mod.parentClass)) return false;   // Not applicable: its parent class is marked absent
     if (mod.kind === 'IC') return !cls.some((c) => isDrawn(i, c));
     return !cls.every((c) => isDrawn(i, c) || m.absent.includes(c));
   }).map((mod) => mod.name);
@@ -143,6 +142,8 @@ const S = {
   img: 5, open: null, sticky: [], highlight: [], saved: new Set(), sel: null, hl: null, bulk: '',
   grid: { open: false, page: 0, filter: 'all', search: '' },
   copy: null, del: null, shortcuts: false, ddKey: null,
+  fresh: new Set(),   // images not annotated yet (scenario)
+  marked: new Set(),  // Today: Mark Annotated clicked (its block hides; nothing is saved)
 };
 const SCN = {
   default: { img: 5, open: 'IC_3' },
@@ -152,6 +153,7 @@ const SCN = {
   blocked: { img: 22, open: 'ODC_1', sticky: ['SEG_1'], local: { 22: { bypass: ['SEG_1'], absent: [] } }, press: true },
   grid: { img: 22, open: null, grid: true, pin: '[data-act="grid-cell"][data-n="21"][data-tip]' },
   copy: { img: 22, open: null, copy: true, pin: '[role="dialog"] h3 [data-tip]' },
+  'mark-annotated': { img: 79, open: null, fresh: [79], sticky: ['ODC_1'], local: { 79: { bypass: ['ODC_1'], absent: [] } }, press: true },
 };
 const sc = SCN[STATE] || SCN.default;
 
@@ -450,12 +452,9 @@ function moduleCard(mod) {
   if (na) pills.push(`<span class="rounded border border-red-300 bg-red-100 px-2 py-0.5 text-[12px] font-bold text-red-600 shadow-sm" data-tip="${esc(NA_TIP)}" data-pin="na:${mod.name}">Not applicable</span>`);
   const nameCls = na ? 'text-gray-500 opacity-40' : hi ? 'text-red-500' : '';
   const chevron = `<div class="${na ? 'opacity-30' : ''}" data-tip="${open ? 'Collapse this module.' : 'Expand this module.'}" data-tip-pos="left">${I.chevronsDown(open)}</div>`;
-  const bypassCtl = AFTER && !na
-    ? `<div class="flex items-center gap-2 text-sm font-medium text-gray-700" data-stop data-bypass="${mod.name}"><span>Bypass</span>${CRA.toggle(bypassed, !enabled, `role="switch" aria-checked="${bypassed}" aria-label="Bypass" data-act="${enabled ? 'bypass' : ''}" data-mod="${mod.name}"`)}${CRA.infoTip(BYPASS_TIP, { pos: 'right' })}</div>`
-    : '';
   const head = `<div class="flex w-full items-center justify-between px-6 py-4" data-act="mod-toggle" data-mod="${mod.name}">
       <div class="flex items-center gap-3 text-[18px] font-semibold${AFTER ? ' flex-wrap gap-y-1' : ''}"><span class="${nameCls}">${COUNT[mod.name]} ${mod.name}</span>${pills.join('')}</div>
-      ${AFTER ? `<div class="flex shrink-0 items-center gap-3">${bypassCtl}${chevron}</div>` : chevron}
+      ${chevron}
     </div>`;
   const body = open ? (isIC ? icBody(mod) : labelBody(mod, bypassed)) : '';
   return `<div class="min-w-[400px] rounded-[8px] border-[1px] ${hi ? 'border-red-500 ring-1 ring-red-500' : 'border-[#292C2E]'} transition-all ${usable ? 'cursor-pointer' : 'cursor-not-allowed bg-gray-100 opacity-60'}">${head}${body}</div>`;
@@ -464,27 +463,35 @@ function chipLi(mod, cls, gray, m) {
   const sel = S.sel && S.sel.mod === mod.name && S.sel.cls === cls;
   const ring = sel ? 'inset-shadow-gray shadow-lg shadow-gray-600/80 ring-[2px] ring-gray-500' : '';
   const attrs = `data-act="chip" data-mod="${mod.name}" data-cls="${cls}"`;
-  if (!(AFTER && folderHas(cls) && mod.canBeAbsent.includes(cls))) return `<li class="rounded-md cursor-pointer ${ring}" ${attrs}>${classChip(cls, gray)}</li>`;
-  const drawn = isDrawn(S.img, cls), checked = m.absent.includes(cls);
+  if (!(AFTER && folderHas(cls) && mod.canBeAbsent.includes(cls) && !isDrawn(S.img, cls))) return `<li class="rounded-md cursor-pointer ${ring}" ${attrs}>${classChip(cls, gray)}</li>`;
+  const checked = m.absent.includes(cls);
   return `<li class="flex items-center gap-1.5">
       <span class="rounded-md cursor-pointer ${ring}" ${attrs}>${classChip(cls, gray)}</span>
-      <span class="inline-flex select-none items-center gap-1 text-xs ${drawn ? 'cursor-not-allowed text-gray-400' : 'cursor-pointer text-gray-700'}" role="checkbox" aria-checked="${checked}" aria-disabled="${drawn}" data-act="${drawn ? '' : 'absent'}" data-cls="${cls}" data-tip="${esc(drawn ? ABSENT_OFF_TIP : absentTip(cls))}" data-tip-pos="right" data-pin="absent:${cls}">
-        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-f-light-gray ${checked ? 'bg-f-primary' : drawn ? 'bg-gray-100' : 'bg-white shadow-sm shadow-f-dark-gray'}">${checked ? `<span class="text-white">${CRA.icon.check(8)}</span>` : ''}</span>Absent
+      <span class="inline-flex cursor-pointer select-none items-center gap-1 text-xs text-gray-700" role="checkbox" aria-checked="${checked}" data-act="absent" data-cls="${cls}" data-tip="${esc(absentTip(cls))}" data-tip-pos="right" data-pin="absent:${cls}">
+        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-f-light-gray ${checked ? 'bg-f-primary' : 'bg-white shadow-sm shadow-f-dark-gray'}">${checked ? `<span class="text-white">${CRA.icon.check(8)}</span>` : ''}</span>Absent
       </span>
     </li>`;
 }
+/* PM, 9 Dec: Bypass is a small switch at the base of the open module, never on the collapsed header. */
+function bypassFooter(mod) {
+  if (!AFTER) return '';
+  const on = marksOf(S.img).bypass.includes(mod.name);
+  return `<div class="mt-3 flex items-center gap-2 border-t border-gray-200 pt-3 text-xs text-gray-600" data-bypass="${mod.name}">
+      <span>Bypass</span>
+      <div class="flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full px-0.5 ${on ? 'bg-[#ff4301]' : 'bg-gray-300'}" role="switch" aria-checked="${on}" aria-label="Bypass" data-act="bypass" data-mod="${mod.name}"><div class="h-3 w-3 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-3' : 'translate-x-0'}"></div></div>
+      ${CRA.infoTip(BYPASS_TIP, { size: 14, pos: 'right' })}
+    </div>`;
+}
 function labelBody(mod, bypassed) {
   const i = S.img, m = marksOf(i);
-  const restable = mod.canBeAbsent.filter((c) => folderHas(c) && !isDrawn(i, c) && !m.absent.includes(c));
-  const rest = AFTER ? `<div class="flex items-center gap-1"><button type="button" class="text-sm font-medium text-f-primary disabled:cursor-not-allowed disabled:opacity-40" data-act="rest" data-mod="${mod.name}" ${restable.length ? '' : 'disabled'}>Mark rest absent</button>${CRA.infoTip(REST_TIP)}</div>` : '';
   const confirm = S.sel && S.sel.mod === mod.name
     ? `<div class="mt-[10px] flex justify-center gap-2">${tipWrap('<button type="button" class="font-semibold h-fit cursor-pointer border text-sm px-3 py-1 rounded-md bg-transparent hover:opacity-70 border-f-primary text-f-primary" data-act="sel-cancel">Cancel</button>', 'Discard the shape you just drew without saving it.')}${tipWrap('<button type="button" disabled class="font-semibold h-fit border border-transparent text-sm px-3 py-1 rounded-md bg-gray-300 text-gray-500 cursor-not-allowed">Confirm</button>', 'Save the drawn shape as an annotation for the selected class.')}</div>`
     : '';
   return `<div class="px-6 pb-4"><div class="flex flex-col gap-2">
       <div class="text-[14px]">Click the classes below to label them</div>
       <div class=""><ul class="flex flex-wrap gap-4">${mod.classes.map((c) => chipLi(mod, c, bypassed, m)).join('')}</ul></div>
-      ${rest}${confirm}${labelsList(mod)}
-    </div></div>`;
+      ${confirm}${labelsList(mod)}
+    </div>${bypassFooter(mod)}</div>`;
 }
 function labelsList(mod) {          // ConfigurationLabels.tsx
   const d = drawnOf(S.img);
@@ -533,7 +540,7 @@ function icBody(mod) {
           <tbody class="max-h-full min-h-[800px] divide-y divide-gray-200 overflow-y-auto bg-white">${rows}</tbody>
         </table>
       </div></div></div>
-    </div></div>`;
+    </div>${bypassFooter(mod)}</div>`;
 }
 
 /* ---------- Pagination.tsx ---------- */
@@ -734,6 +741,7 @@ function render() {
               <div class="text-md w-full overflow-hidden text-ellipsis whitespace-nowrap px-3 py-3">${esc(imgName(S.img))}</div>
               <div class="grow"><div class="flex flex-col gap-4 overflow-y-scroll p-3 pb-4">${MODS.map(moduleCard).join('')}</div></div>
               <div class="flex w-full items-center justify-center py-1">${tipWrap(CRA.button('Copy Annotation', { attrs: 'data-act="copy-open"' }), 'Reuse annotations from the master image or another dataset image instead of starting from scratch.')}</div>
+              ${markAnnotatedHTML()}
               <div class="mb-20"></div>
             </div>
             <div class="absolute bottom-0 w-full border-t-[1px] border-black bg-white pt-2">
@@ -764,11 +772,29 @@ function refreshHighlight() {
   const inc = incomplete(S.img);
   S.highlight = S.highlight.filter((x) => inc.includes(x));
 }
+const hasLabels = (i) => { const d = drawnOf(i); return d.boxes.length + d.masks.length + d.ic.length > 0; };
+const wasAnnotated = (n) => !S.fresh.has(n) && n <= (DATE.annotated || 0);
+/* "No Annotations ? Mark Annotated" (index.tsx:1570-1585): shown while the image isn't annotated and has no labels. */
+function markAnnotatedHTML() {
+  const i = S.img;
+  if (wasAnnotated(i) || S.saved.has(i) || S.marked.has(i) || hasLabels(i)) return '';
+  return `<div class="mb-15 mt-[20px] border-t-2 pt-4 text-center" data-mark-annotated>No Annotations ? ${tipWrap(CRA.button('Mark Annotated', { attrs: 'data-act="mark-annotated"' }), MARK_TIP)}</div>`;
+}
+/* Today: only marks the image in the strip; Save & Next still runs the check. After (PM, 9 Dec): saves the image
+   as annotated with no labels, with its Bypass and Absent marks, without the check, and opens the next image. */
+function markAnnotated(persist) {
+  const i = S.img;
+  if (!AFTER) { S.marked.add(i); render(); return; }
+  saveMarks(i, marksOf(i));
+  S.saved.add(i);
+  goTo(Math.min(i + 1, TOTAL), true);
+  toast('success', 'Changes Saved', persist);
+}
 function goTo(n, viaSave) {
   const changed = n !== S.img;
   S.img = n;
   if (changed || viaSave) { S.open = null; S.sel = null; S.highlight = []; S.bulk = ''; TABLE_W = null; }
-  if (AFTER && viaSave && S.sticky.length) {
+  if (AFTER && viaSave && S.sticky.length && !wasAnnotated(n)) {
     const m = marksOf(n);
     let add = false;
     S.sticky.forEach((mod) => { if (!m.bypass.includes(mod)) { m.bypass.push(mod); add = true; } });
@@ -805,13 +831,6 @@ function toggleAbsent(cls) {
   if (isDrawn(i, cls)) return;
   const m = marksOf(i);
   m.absent = m.absent.includes(cls) ? m.absent.filter((x) => x !== cls) : m.absent.concat(cls);
-  saveMarks(i, m);
-  refreshHighlight();
-  render();
-}
-function markRest(name) {
-  const i = S.img, mod = modByName(name), m = marksOf(i);
-  mod.canBeAbsent.filter((c) => folderHas(c) && !isDrawn(i, c) && !m.absent.includes(c)).forEach((c) => m.absent.push(c));
   saveMarks(i, m);
   refreshHighlight();
   render();
@@ -910,7 +929,6 @@ document.addEventListener('click', (e) => {
     case 'chip': S.sel = S.sel && S.sel.mod === mod && S.sel.cls === cls ? null : { mod, cls }; render(); break;
     case 'sel-cancel': S.sel = null; render(); break;
     case 'absent': toggleAbsent(cls); break;
-    case 'rest': markRest(mod); break;
     case 'dd': { const key = el.getAttribute('data-dd'); if (S.ddKey === key) closeDD(); else openDD(key, el); break; }
     case 'view': flash(el.getAttribute('data-shape')); break;
     case 'sa-view': flash('sa' + el.getAttribute('data-k')); break;
@@ -928,6 +946,7 @@ document.addEventListener('click', (e) => {
     case 'copy-all': doCopy(true); break;
     case 'copy-close': S.copy = null; render(); break;
     case 'save-next': doSaveNext(false); break;
+    case 'mark-annotated': markAnnotated(false); break;
     case 'pg-back5': goTo(Math.max(S.img - 5, 1)); break;
     case 'pg-prev': if (S.img > 1) goTo(S.img - 1); break;
     case 'pg-next': if (S.img < TOTAL) goTo(S.img + 1); break;
@@ -969,6 +988,7 @@ CRA.onStateChange(() => { STORED = null; render(); });
 S.img = sc.img;
 S.open = sc.open || null;
 S.sticky = AFTER ? (sc.sticky || []).slice() : [];
+if (sc.fresh) sc.fresh.forEach((n) => S.fresh.add(n));
 if (sc.local) Object.keys(sc.local).forEach((k) => { LOCAL[k] = JSON.parse(JSON.stringify(sc.local[k])); });
 if (AFTER) CRA.update({ stickyBypass: S.sticky });
 if (sc.grid) { S.grid.open = true; S.grid.filter = AFTER ? 'SEG_1' : 'all'; S.grid.page = pageOf(S.img); }

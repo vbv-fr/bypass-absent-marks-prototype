@@ -153,7 +153,9 @@ CRA.dateCounts = (date) => {
   const isDemo = date.id === 'mixed-0612-0812';
   const marks = isDemo ? CRA.marksFor() : null;
   const absentOf = (cls) => isDemo ? Object.values(marks).filter((x) => (x.absent || []).includes(cls) && !(x.bypass || []).includes((CRA.moduleOf(cls) || {}).name)).length : ((date.absent || {})[cls] || 0);
-  const noneOf = (mod) => isDemo && mod.parentClass ? Object.values(marks).filter((x) => (x.absent || []).includes(mod.parentClass) && !(x.bypass || []).includes(mod.name)).length : 0;
+  // Nothing to learn: the module's parent class has no label on the image (marked absent, or an empty image saved
+  // with Mark Annotated). In the demo folder only images 78–80 have no Paratha box.
+  const noneOf = (mod) => isDemo && mod.parentClass ? Object.entries(marks).filter(([i, x]) => ((x.absent || []).includes(mod.parentClass) || Number(i) >= 78) && !(x.bypass || []).includes(mod.name)).length : 0;
   const bypassOf = (mod) => isDemo ? Object.values(marks).filter((x) => (x.bypass || []).includes(mod)).length : ((date.bypass || {})[mod] || 0);
   const rows = [];
   CRA.MODULES.forEach((mod) => mod.classes.forEach((cls) => {
@@ -533,6 +535,7 @@ CRA.STEP_URLS = {
   'bypass': 'annotate.html?state=bypass',
   'absent': 'annotate.html?state=absent',
   'save-blocked': 'annotate.html?state=blocked',
+  'mark-annotated': 'annotate.html?state=mark-annotated',
   'find-bypassed': 'annotate.html?state=grid',
   'copy': 'annotate.html?state=copy',
   'train-datasets': 'train-datasets.html?state=select',

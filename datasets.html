@@ -303,19 +303,29 @@ const rowsFor = (node, level, l1, slot) => {
 const countsModal = (t) => {
   const c = t.level === 2 ? CRA.dateCounts(t.date) : CRA.sumCounts(t.level === 1 ? t.slot.dates : CRA.allDates(t.l1));
   const path = [W.capture, t.l1.name].concat(t.level >= 1 ? [t.slot.name] : [], t.level === 2 ? [t.date.name] : []).join(' › ');
-  const cell = (inner, cls = '', attrs = '') => `<td class="px-3 py-2 ${cls}"${attrs}>${inner}</td>`;
+  const cell = (inner, cls = '') => `<td class="px-3 py-1.5 ${cls}">${inner}</td>`;
+  // PM, 9 Dec: one block per module; the module's Bypass count is a footnote under its table, not a table row.
   const body = CRA.MODULES.map((mod) => {
     const rows = c.rows.filter((r) => r.module === mod.name);
+    if (!rows.length) return '';
     const bypassed = c.bypass[mod.name] || 0;
-    if (!rows.length && !bypassed) return '';
-    const span = rows.length + (bypassed ? 1 : 0);
-    // pt-[11px]: level with the text of the first row's class chip (chip border + py-0.5 = 3px).
-    const modCell = cell(esc(mod.name), 'align-top pt-[11px] font-medium', span > 1 ? ` rowspan="${span}"` : '');
-    const trs = rows.map((r, i) => `<tr>${i === 0 ? modCell : ''}${cell(classChip(r.cls))}${cell(r.labels)}${cell(mod.canBeAbsent.includes(r.cls) ? r.absent : DASH)}</tr>`);
-    if (bypassed) {
-      trs.push(`<tr>${rows.length ? '' : modCell}${cell(`<span class="inline-flex items-center gap-1.5"><span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700">Bypassed</span>${infoTip(T.countsBypassed)}</span>`, '', ' colspan="2"')}${cell(`${bypassed} image${bypassed === 1 ? '' : 's'}`)}</tr>`);
-    }
-    return trs.join('');
+    return `<div class="mt-3 first:mt-0" data-module="${esc(mod.name)}">
+      <div class="mb-1.5 text-sm font-semibold text-[#111827]">${esc(mod.name)}</div>
+      <div class="rounded-md border border-gray-200">
+        <table class="w-full table-fixed text-left text-sm">
+          <colgroup><col><col style="width:7rem"><col style="width:9rem"></colgroup>
+          <thead class="bg-gray-50">
+            <tr>
+              <th class="px-3 py-2 font-medium">Class</th>
+              <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Labels${infoTip(T.countsLabels)}</span></th>
+              <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Marked absent${infoTip(T.countsAbsent)}</span></th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-200">${rows.map((r) => `<tr>${cell(classChip(r.cls))}${cell(r.labels)}${cell(mod.canBeAbsent.includes(r.cls) ? r.absent : DASH)}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+      ${bypassed ? `<div class="mt-1.5 flex items-center gap-1 text-xs text-gray-500" data-footnote="${esc(mod.name)}">Bypassed on ${bypassed} image${bypassed === 1 ? '' : 's'}${infoTip(T.countsBypassed, 14)}</div>` : ''}
+    </div>`;
   }).join('');
   return `
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 transition-opacity duration-300 opacity-100" role="dialog" aria-modal="true">
@@ -327,19 +337,7 @@ const countsModal = (t) => {
         <div class="overflow-auto p-5">
           <p class="text-sm text-gray-500">${esc(path)}</p>
           <p class="mb-4 text-sm text-gray-700">${c.images} images · ${c.annotated} annotated</p>
-          <div class="max-h-[55vh] overflow-y-auto rounded-md border border-gray-200">
-            <table class="w-full text-left text-sm">
-              <thead class="sticky top-0 bg-gray-50">
-                <tr>
-                  <th class="px-3 py-2 font-medium">Module</th>
-                  <th class="px-3 py-2 font-medium">Class</th>
-                  <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Labels${infoTip(T.countsLabels)}</span></th>
-                  <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Marked absent${infoTip(T.countsAbsent)}</span></th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-gray-200">${body}</tbody>
-            </table>
-          </div>
+          <div class="max-h-[64vh] overflow-y-auto pr-1">${body}</div>
         </div>
         <div class="border-t-[1px] p-5">
           <div class="flex justify-end">${button('Close', 'lg', 'data-act="modal-close"')}</div>

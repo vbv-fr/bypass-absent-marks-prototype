@@ -472,24 +472,24 @@ const newNameError = () => {
   if (!n) return 'Folder name is required.';
   return st.folders.some((f) => String(f.name || '').trim().toLowerCase() === n) ? 'Folder name must be unique.' : '';
 };
+// PM, 9 Dec: one flat row of class chips (a class can sit in several modules), then the new folder as a row
+// shaped like a Dataset Combinations row: Folder Name input + the picked classes as chips.
 const customPane = () => {
   const s = pickStatus();
   const nameErr = newNameError();
   const canCreate = !!(s && s.ok) && !nameErr;
+  const picked = byId([...st.pick]);
+  const row = `<tr class="border-b border-gray-200 hover:bg-gray-50">
+    ${td(`<div><div class="relative group "><input type="text" class="rounded-md border w-full outline-1 placeholder:text-gray-400 focus:outline-[2px] text-sm font-normal focus:border-f-primary focus:outline-f-primary focus:ring-f-primary focus-visible:outline-f-primary px-3 py-2 !text-black ${nameErr ? '!border-red-400 !bg-red-50' : '!bg-gray-100 !border-gray-200'}" placeholder="Placeholder text" value="${esc(newName())}" data-act="newname" data-focus-key="newname"><p class="text-xs text-white"></p></div>${nameErr ? `<div class="mt-1 text-xs text-red-600">${esc(nameErr)}</div>` : ''}</div>`, 'px-4 py-3')}
+    ${td(`<div class="flex min-h-[26px] flex-wrap items-center gap-2">${picked.map((c) => `<div class="mr-2 flex items-center gap-1">${chip(c)}</div>`).join('')}</div>`, 'px-4 py-3')}
+  </tr>`;
   return `
     <div class="flex flex-col gap-4">
-      <div class="rounded-lg border border-gray-200 divide-y divide-gray-200">
-        ${[ODC, IC, SEG].map((m) => `
-        <div class="flex items-center gap-4 px-4 py-3">
-          <div class="w-16 shrink-0 text-sm font-semibold text-[#111827]">${esc(m.name)}</div>
-          <div class="flex flex-wrap items-center gap-2">${m.classes.map((c) => pickChip(c, st.pick.has(c))).join('')}</div>
-        </div>`).join('')}
+      <div class="flex flex-wrap items-center gap-2" data-pick-chips>${ID_ORDER.map((c) => pickChip(c, st.pick.has(c))).join('')}</div>
+      <div class="rounded-lg border border-gray-200">
+        ${table('newfolder', [160, null], th('Folder Name', 'The dataset folder that will be created.') + th('Classes', "Classes included in this dataset folder's combination."), row)}
       </div>
       ${s ? `<div class="flex items-center gap-1.5 text-sm ${s.ok ? 'text-green-700' : 'text-red-600'}">${lucide(s.ok ? LU.circleCheck : LU.circleX, 16, 'shrink-0')}<span>${esc(s.text)}</span></div>` : ''}
-      <div>
-        ${CRA.label('Folder name')}
-        ${CRA.input(newName(), { error: nameErr, attrs: 'data-act="newname" data-focus-key="newname"' })}
-      </div>
       <div>${btn('Create folder', { disabled: !canCreate, attrs: 'data-act="create"' })}</div>
     </div>`;
 };
