@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train AI Model – Datasets</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@100..900&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="assets.js"></script><script src="proto.js"></script>
+<link rel="stylesheet" href="proto.css">
+<style>
+  /* ai-training-new/components/BuildNTrainDrawer.tsx/components/index.css (imported by the drawer, applies app-wide) */
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* Screen D — AI Models → Train AI Model drawer, step 3 "Datasets" (steps 12–13 of the journey).
+   Replica of frinksvision-frontend main 2c52d2e ("Vision v26.18"):
+   - project chrome: src/shared/layouts/project/{index,sidebar}.tsx (80px rail, z-index 9999, stays above overlays)
+   - page: src/modules/project/ai-training-new/layout.tsx (Heading + Breadcrumb) and index.tsx (filters, "+ Train AI Model",
+     models table, Table.tsx fullWidth with Actions = 100px)
+   - drawer: components/BuildNTrainDrawer.tsx/index.tsx (header "Train AI Model" + "X", timeline column, step column),
+     components/timeline.tsx (5 steps), components/dataset.tsx (Datasets step, Select All, checks, Back/Next/Cancel),
+     cameraConfigRow / cameraConfigDatasetRow / cameraConfigSubdatasetRow / cameraConfigFolderRow.tsx (the tree),
+     src/shared/ui/ThreeStateCheckbox.tsx, Button.tsx, Label.tsx, Modal.tsx, src/shared/components/Tooltip.tsx, InfoTooltip.tsx,
+     src/shared/copy/tooltips.ts ('train.stepDatasets', 'models.*').
+   Model being trained: Segmentation (moduleId "segmentation"), name SEG_Paratha_v1, module SEG_1 picked on step 2.
+   Today = v26.18 as shipped (absent check for ODC/Segmentation models reads folder class tags only).
+   After change = "SEG_1 · learns from N of M images" line, "Label counts" link + pop-up on every row, new Next blocks,
+   and the absent check also counts images marked absent. */
+const { esc } = CRA;
+const app = document.getElementById('app');
+const AFTER = CRA.after;
+const STATE = ['select', 'blocked', 'counts'].includes(CRA.state) ? CRA.state : 'select';
+const W = CRA.WORLD;
+const CAMERA = 'Camera 1'; // the capture position ("Camera Name" column of Recipe Management)
+const SEG = CRA.MODULES.find((m) => m.name === 'SEG_1');
+const MODEL = { name: 'SEG_Paratha_v1', moduleId: 'segmentation', modules: [SEG] };
+/* GET /cameraConfig/absent-classes: every Absent Case class of the capture (ODC + Segmentation), in recipe order. */
+const ABSENT = CRA.FOLDERS[0].classes.filter((c) => { const m = CRA.moduleOf(c); return m && m.canBeAbsent.includes(c); });
+
+/* ---------- copy ---------- */
+const COPY = {
+  // src/shared/copy/tooltips.ts
+  modelsHeading: 'Every model trained here, and the runs in progress. A model only deploys to the capture it was trained on.',
+  modelType: 'The inspection task this model performs — detection, classification, segmentation or text reading.',
+  time: 'Total elapsed time. While training, this shows the estimated time remaining instead.',
+  classes: 'The labels this model can predict. They come from the annotations in the folders you selected.',
+  stepDatasets: 'Choose the image folders to train on. Only folders where every image is annotated can be selected.',
+  // dataset.tsx / BuildNTrainDrawer.tsx / cameraConfigFolderRow.tsx
+  selectAll: 'Select or deselect every fully-annotated folder across all captures.',
+  back: 'Go back to selecting modules and classes.',
+  next: 'Continue to configuring augmentations and training settings.',
+  cancel: 'Discard this training setup and close the dialog.',
+  closeDrawer: 'Close this dialog without saving.',
+  noImages: 'This folder has no images.',
+  notAnnotated: 'This folder doesn’t have all images annotated.',
+  // After change (PRD)
+  learnsFrom: (m) => `Images in the selected folders, minus those where ${m} is bypassed.`,
+  labels: 'Labels drawn on annotated images. Data Recommender-only labels aren’t counted.',
+  markedAbsent: 'Annotated images where this class is marked absent. The model is shown them as images without this class.',
+  bypassed: 'Annotated images this module’s model doesn’t learn from.',
+};
+
+/* ---------- icons ---------- */
+const lucide = (body, size, cls = '', sw = 2) => `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" class="${cls}">${body}</svg>`;
+const ICON = {
+  home: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  chevronRight: '<path d="m9 18 6-6-6-6"/>',
+};
+// src/shared/icons/ChevronDown.tsx
+const chevron = (cls) => `<svg width="32" height="32" class="${cls}" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 12L16 20L24 12" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+// src/shared/icons/File.tsx (ThreeDots)
+const THREE_DOTS = '<svg class="h-5 w-5 cursor-pointer" viewBox="0 0 4 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 10.9167C2.5 10.5025 2.16421 10.1667 1.75 10.1667C1.33579 10.1667 1 10.5025 1 10.9167C1 11.3309 1.33579 11.6667 1.75 11.6667C2.16421 11.6667 2.5 11.3309 2.5 10.9167Z" fill="#0E0F0F"/><path d="M2.5 1.58333C2.5 1.16912 2.16421 0.833332 1.75 0.833332C1.33579 0.833332 1 1.16912 1 1.58333C1 1.99755 1.33579 2.33333 1.75 2.33333C2.16421 2.33333 2.5 1.99755 2.5 1.58333Z" fill="#0E0F0F"/><path d="M2.5 20.25C2.5 19.8358 2.16421 19.5 1.75 19.5C1.33579 19.5 1 19.8358 1 20.25C1 20.6642 1.33579 21 1.75 21C2.16421 21 2.5 20.6642 2.5 20.25Z" fill="#0E0F0F"/><path d="M2.5 10.9167C2.5 10.5025 2.16421 10.1667 1.75 10.1667C1.33579 10.1667 1 10.5025 1 10.9167C1 11.3309 1.33579 11.6667 1.75 11.6667C2.16421 11.6667 2.5 11.3309 2.5 10.9167Z" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 1.58333C2.5 1.16912 2.16421 0.833332 1.75 0.833332C1.33579 0.833332 1 1.16912 1 1.58333C1 1.99755 1.33579 2.33333 1.75 2.33333C2.16421 2.33333 2.5 1.99755 2.5 1.58333Z" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 20.25C2.5 19.8358 2.16421 19.5 1.75 19.5C1.33579 19.5 1 19.8358 1 20.25C1 20.6642 1.33579 21 1.75 21C2.16421 21 2.5 20.6642 2.5 20.25Z" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const arrowDown = (cls) => `<svg width="8" height="5" viewBox="0 0 8 5" fill="none" xmlns="http://www.w3.org/2000/svg" class="${cls}" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M4.00018 4.34229L7.37243 1.00796L6.7538 0.395268L4.00018 3.11863L1.24743 0.395268L0.62793 1.00796L4.00018 4.34229Z" fill="#4F4F4F"/></svg>`;
+const arrowUp = (cls) => `<svg width="8" height="5" viewBox="0 0 8 5" fill="none" xmlns="http://www.w3.org/2000/svg" class="${cls}" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M4.00018 0.657715L7.37243 3.99204L6.7538 4.60473L4.00018 1.88137L1.24743 4.60473L0.62793 3.99204L4.00018 0.657715Z" fill="#4F4F4F"/></svg>`;
+const triangleUp = (cls) => `<svg width="20" height="11" viewBox="0 0 20 11" class="${cls}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M1 10L10 1L19 10H1Z" fill="#374151" stroke="#374151" stroke-linejoin="round"/></svg>`;
+// react-icons io5 IoClose (Modal.tsx header)
+const IO_CLOSE = '<svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 512 512" class="cursor-pointer" height="16" width="16" xmlns="http://www.w3.org/2000/svg" data-act="modal-close"><path d="M289.94 256l95-95A24 24 0 00351 127l-95 95-95-95a24 24 0 00-34 34l95 95-95 95a24 24 0 1034 34l95-95 95 95a24 24 0 0034-34z"></path></svg>';
+
+/* ---------- shared widgets (exact markup of the React components) ---------- */
+// InfoTooltip.tsx: Tooltip trigger div + "i" span (lucide Info, stroke 2.25)
+const infoTip = (text, { size = 16, cls = 'text-gray-500 hover:scale-110', pos = 'top' } = {}) =>
+  `<div class="relative inline-flex items-center pointer-events-auto" data-tip="${esc(text)}" data-tip-pos="${pos}"><span role="button" tabindex="0" aria-label="${esc(text)}" class="pointer-events-auto inline-flex shrink-0 items-center justify-center rounded-full transition-transform focus:outline-none focus:ring-2 focus:ring-f-primary ${cls}">${CRA.icon.info(size)}</span></div>`;
+// ThreeStateCheckbox.tsx (the hidden <input> is left out; clicks are handled on the label)
+const tsc = (state, { disabled = false, act = '', id = '' } = {}) => `
+  <label class="flex ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} items-center space-x-2" ${act ? `data-act="${act}"` : ''} ${id ? `data-id="${esc(id)}"` : ''} ${disabled ? 'data-disabled="1"' : ''}>
+    <div class="relative pt-2">
+      <span ${disabled ? 'style="background-color:#C3C5C5"' : ''} class="pointer-events-none inline-block h-7 w-7 rounded-md border-2 border-gray-400 transition-all duration-300 ${state === 'unchecked' ? (disabled ? '' : 'bg-white') : ''} ${state === 'checked' ? `bg-${disabled ? 'gray-400' : 'f-primary'}` : ''} ${state === 'partial' ? 'bg-gray-300' : ''}">
+        <svg class="pointer-events-none absolute inset-0 h-full w-full transition-all duration-300 ${state === 'checked' ? 'opacity-100' : 'opacity-0'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M5 13l4 4L19 7"/></svg>
+        <svg class="pointer-events-none absolute inset-0 h-full w-full transition-all duration-300 ${state === 'partial' ? 'opacity-100' : 'opacity-0'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5"/></svg>
+      </span>
+    </div>
+    <span class="text-gray-700"></span>
+  </label>`;
+// Button.tsx: tv() output (tailwind-merge applied inside tv) + className + the disabled: suffix
+const BTN_SUFFIX = 'disabled:cursor-not-allowed disabled:border-transparent disabled:bg-gray-300 disabled:text-gray-500';
+const btnClass = ({ variant = '', disabled = false, className = '' } = {}) => {
+  let c;
+  if (disabled) c = 'font-semibold shadow-xs h-fit border border-transparent bg-gray-200 text-gray-500 hover:bg-gray-300 cursor-not-allowed text-sm px-6 py-2 rounded-md';
+  else if (variant === 'border') c = 'font-semibold shadow-xs h-fit cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-f-primary text-sm px-6 py-2 rounded-md bg-transparent border hover:opacity-70 border-f-primary text-f-primary hover:bg-white/90';
+  else c = 'font-semibold shadow-xs h-fit cursor-pointer border border-transparent bg-f-primary text-white hover:bg-f-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-f-primary text-sm px-6 py-2 rounded-md';
+  return `${c} ${className} ${BTN_SUFFIX}`;
+};
+const button = (label, { variant = '', disabled = false, className = '', act = '', info = '' } = {}) => {
+  const el = `<button type="button" class="${btnClass({ variant, disabled, className })}" ${disabled ? 'disabled' : ''} ${act ? `data-act="${act}"` : ''}>${label}</button>`;
+  return info ? `<div class="inline-flex items-center" data-tip="${esc(info)}" data-tip-pos="top">${el}</div>` : el;
+};
+// Tooltip.tsx bubble
+const TIP_CLASS = 'pointer-events-none w-max break-words whitespace-normal rounded border border-gray-300 bg-gray-100 px-2 py-1 text-xs text-gray-600 shadow-sm';
+// ClassChip.tsx (colour from the class name)
+const hashString = (str) => {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) { h = (h << 5) - h + str.charCodeAt(i); h |= 0; }
+  h ^= h >>> 16; h = Math.imul(h, 0x45d9f3b); h ^= h >>> 16; h = Math.imul(h, 0x45d9f3b); h ^= h >>> 16;
+  return h;
+};
+const hslToHex = (h, s, l) => {
+  s /= 100; l /= 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const hex = (x) => Math.round(255 * x).toString(16).padStart(2, '0');
+  return `#${hex(f(0))}${hex(f(8))}${hex(f(4))}`;
+};
+const classChip = (name) => {
+  const c = hslToHex(((hashString('cls-' + name) % 360) + 360) % 360, 85, 38);
+  return `<span class="relative inline-flex items-center rounded-md py-0.5 whitespace-nowrap text-sm font-medium px-2" style="background-color:${c}35;color:${c};border:1px solid ${c}70">${esc(name)}</span>`;
+};
+
+/* ---------- project chrome (src/shared/layouts/project/sidebar.tsx) ---------- */
+const RAIL = [
+  { key: 'recipe', name: 'Recipe Management', icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><g clip-path="url(#clip0_5827_1475)"><path d="M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.4 15C19.2669 15.3016 19.2272 15.6362 19.286 15.9606C19.3448 16.285 19.4995 16.5843 19.73 16.82L19.79 16.88C19.976 17.0657 20.1235 17.2863 20.2241 17.5291C20.3248 17.7719 20.3766 18.0322 20.3766 18.295C20.3766 18.5578 20.3248 18.8181 20.2241 19.0609C20.1235 19.3037 19.976 19.5243 19.79 19.71C19.6043 19.8959 19.3837 20.0435 19.1409 20.1441C18.8981 20.2448 18.6378 20.2966 18.375 20.2966C18.1122 20.2966 17.8519 20.2448 17.6091 20.1441C17.3663 20.0435 17.1457 19.8959 16.96 19.71L16.9 19.65C16.6643 19.4195 16.365 19.2648 16.0406 19.206C15.7162 19.1472 15.3816 19.1869 15.08 19.32C14.7842 19.4468 14.532 19.6572 14.3543 19.9255C14.1766 20.1938 14.0813 20.5082 14.08 20.83V21C14.08 21.5304 13.8693 22.0391 13.4942 22.4142C13.1191 22.7893 12.6104 23 12.08 23C11.5496 23 11.0409 22.7893 10.6658 22.4142C10.2907 22.0391 10.08 21.5304 10.08 21V20.91C10.0723 20.579 9.96512 20.258 9.77251 19.9887C9.5799 19.7194 9.31074 19.5143 9 19.4C8.69838 19.2669 8.36381 19.2272 8.03941 19.286C7.71502 19.3448 7.41568 19.4995 7.18 19.73L7.12 19.79C6.93425 19.976 6.71368 20.1235 6.47088 20.2241C6.22808 20.3248 5.96783 20.3766 5.705 20.3766C5.44217 20.3766 5.18192 20.3248 4.93912 20.2241C4.69632 20.1235 4.47575 19.976 4.29 19.79C4.10405 19.6043 3.95653 19.3837 3.85588 19.1409C3.75523 18.8981 3.70343 18.6378 3.70343 18.375C3.70343 18.1122 3.75523 17.8519 3.85588 17.6091C3.95653 17.3663 4.10405 17.1457 4.29 16.96L4.35 16.9C4.58054 16.6643 4.73519 16.365 4.794 16.0406C4.85282 15.7162 4.81312 15.3816 4.68 15.08C4.55324 14.7842 4.34276 14.532 4.07447 14.3543C3.80617 14.1766 3.49179 14.0813 3.17 14.08H3C2.46957 14.08 1.96086 13.8693 1.58579 13.4942C1.21071 13.1191 1 12.6104 1 12.08C1 11.5496 1.21071 11.0409 1.58579 10.6658C1.96086 10.2907 2.46957 10.08 3 10.08H3.09C3.42099 10.0723 3.742 9.96512 4.0113 9.77251C4.28059 9.5799 4.48572 9.31073 4.6 9C4.73312 8.69838 4.77282 8.36381 4.714 8.03941C4.65519 7.71502 4.50054 7.41568 4.27 7.18L4.21 7.12C4.02405 6.93425 3.87653 6.71368 3.77588 6.47088C3.67523 6.22808 3.62343 5.96783 3.62343 5.705C3.62343 5.44217 3.67523 5.18191 3.77588 4.93912C3.87653 4.69632 4.02405 4.47575 4.21 4.29C4.39575 4.10405 4.61632 3.95653 4.85912 3.85588C5.10192 3.75523 5.36217 3.70343 5.625 3.70343C5.88783 3.70343 6.14808 3.75523 6.39088 3.85588C6.63368 3.95653 6.85425 4.10405 7.04 4.29L7.1 4.35C7.33568 4.58054 7.63502 4.73519 7.95941 4.794C8.28381 4.85282 8.61838 4.81311 8.92 4.68H9C9.29577 4.55324 9.54802 4.34275 9.72569 4.07446C9.90337 3.80617 9.99872 3.49179 10 3.17V3C10 2.46957 10.2107 1.96086 10.5858 1.58579C10.9609 1.21071 11.4696 1 12 1C12.5304 1 13.0391 1.21071 13.4142 1.58579C13.7893 1.96086 14 2.46957 14 3V3.09C14.0013 3.41179 14.0966 3.72617 14.2743 3.99447C14.452 4.26276 14.7042 4.47324 15 4.6C15.3016 4.73311 15.6362 4.77282 15.9606 4.714C16.285 4.65519 16.5843 4.50054 16.82 4.27L16.88 4.21C17.0657 4.02405 17.2863 3.87653 17.5291 3.77588C17.7719 3.67523 18.0322 3.62343 18.295 3.62343C18.5578 3.62343 18.8181 3.67523 19.0609 3.77588C19.3037 3.87653 19.5243 4.02405 19.71 4.21C19.896 4.39575 20.0435 4.61632 20.1441 4.85912C20.2448 5.10191 20.2966 5.36217 20.2966 5.625C20.2966 5.88783 20.2448 6.14808 20.1441 6.39088C20.0435 6.63368 19.896 6.85425 19.71 7.04L19.65 7.1C19.4195 7.33568 19.2648 7.63501 19.206 7.95941C19.1472 8.28381 19.1869 8.61838 19.32 8.92V9C19.4468 9.29577 19.6572 9.54802 19.9255 9.72569C20.1938 9.90337 20.5082 9.99872 20.83 10H21C21.5304 10 22.0391 10.2107 22.4142 10.5858C22.7893 10.9609 23 11.4696 23 12C23 12.5304 22.7893 13.0391 22.4142 13.4142C22.0391 13.7893 21.5304 14 21 14H20.91C20.5882 14.0013 20.2738 14.0966 20.0055 14.2743C19.7372 14.452 19.5268 14.7042 19.4 15Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></g><defs><clipPath id="clip0_5827_1475"><rect width="24" height="24" fill="white"/></clipPath></defs></svg>' },
+  { key: 'datasets', name: 'Datasets & Annotations', step: 'datasets', icon: '<svg width="21" height="21" viewBox="0 0 21 21" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 6H6.01M19.59 12.41L12.42 19.58C12.2343 19.766 12.0137 19.9135 11.7709 20.0141C11.5281 20.1148 11.2678 20.1666 11.005 20.1666C10.7422 20.1666 10.4819 20.1148 10.2391 20.0141C9.99632 19.9135 9.77575 19.766 9.59 19.58L1 11V1H11L19.59 9.59C19.9625 9.96473 20.1716 10.4716 20.1716 11C20.1716 11.5284 19.9625 12.0353 19.59 12.41Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { key: 'models', name: 'AI Models', icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 1V4M15 1V4M9 20V23M15 20V23M20 9H23M20 14H23M1 9H4M1 14H4M6 4H18C19.1046 4 20 4.89543 20 6V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V6C4 4.89543 4.89543 4 6 4ZM9 9H15V15H9V9Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { key: 'instances', name: 'Instances', icon: '<svg width="20" height="22" viewBox="0 0 20 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M11 1L1 13H10L9 21L19 9H10L11 1Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+];
+const rail = (active) => `
+  <div class="fixed left-0 top-0 flex h-screen w-[80px] flex-col items-center border-r border-r-gray-300 bg-[#1e1c1c] px-2 py-6 shadow-md transition-all duration-300" style="z-index:9999">
+    <a class="mb-10 mt-3 flex items-center justify-center overflow-hidden transition-all duration-300 cursor-pointer"><span class="cra-logo-wrap" style="display:block;width:58px">${CRA_ASSETS.logo}</span></a>
+    <ul class="mt-8 flex w-full flex-col gap-2">
+      ${RAIL.map((m) => `
+      <li class="group relative transition-all duration-300">
+        <a class="${m.key === active ? 'active bg-white/20 text-white' : 'text-white hover:bg-white/20 hover:text-white'} flex w-full items-center justify-center rounded-md py-2 duration-300 overflow-hidden cursor-pointer" ${m.step ? `data-act="nav" data-to="${m.step}"` : ''}><div class="flex items-center justify-center">${m.icon}</div></a>
+        <div role="tooltip" class="absolute left-full top-1/2 -translate-y-1/2 ml-3 z-50 px-2.5 py-1.5 text-xs font-semibold text-white bg-f-primary rounded shadow-[0_4px_12px_rgba(0,0,0,0.3)] opacity-0 -translate-x-1 group-hover:translate-x-0 group-hover:opacity-100 group-focus-within:translate-x-0 group-focus-within:opacity-100 transition-all duration-300 pointer-events-none w-max max-w-[200px] break-words whitespace-normal before:content-[''] before:absolute before:top-1/2 before:-translate-y-1/2 before:-left-1 before:border-r-[#1e293b] before:border-r-4 before:border-y-transparent before:border-y-4 before:border-l-0">${esc(m.name)}</div>
+      </li>`).join('')}
+    </ul>
+    <div class="flex w-full grow flex-col justify-end gap-2">
+      <a class="flex w-full cursor-pointer items-center justify-center rounded-md py-2 text-white duration-300 hover:bg-white/20 transition-all overflow-hidden"><svg width="18" height="20" viewBox="0 0 18 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1.5 7.49984L9 1.6665L16.5 7.49984V16.6665C16.5 17.1085 16.3244 17.5325 16.0118 17.845C15.6993 18.1576 15.2754 18.3332 14.8333 18.3332H3.16667C2.72464 18.3332 2.30072 18.1576 1.98816 17.845C1.67559 17.5325 1.5 17.1085 1.5 16.6665V7.49984Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+    </div>
+  </div>`;
+// src/shared/ui/Breadcrumb.tsx inside src/shared/layouts/main/heading.tsx (mainHeading=false, no title)
+const breadcrumb = (items) => `
+  <nav aria-label="Breadcrumb" class="flex items-center space-x-1 sm:space-x-2 text-sm text-gray-500 mb-4 px-1 py-2">
+    <a class="flex items-center px-2 py-1 hover:text-f-primary hover:bg-gray-100 rounded-md transition-all duration-200 cursor-pointer" title="Go to Home">${lucide(ICON.home, 16, 'text-gray-500 hover:text-f-primary transition-colors')}</a>
+    ${items.map((it, i) => {
+      const active = i === items.length - 1;
+      const title = it.info ? '' : ` title="${esc(it.label)}"`;
+      const label = `<span class="inline-flex items-center gap-1.5 min-w-0"><span class="truncate">${esc(it.label)}</span>${it.info ? infoTip(it.info, { size: 15 }) : ''}</span>`;
+      return lucide(ICON.chevronRight, 16, 'text-gray-400 flex-shrink-0') + (!active
+        ? `<a class="px-2 py-1 font-medium text-gray-600 hover:text-f-primary hover:bg-gray-100 rounded-md transition-all duration-200 inline-flex items-center max-w-[150px] sm:max-w-[200px] cursor-pointer"${title}>${label}</a>`
+        : `<span class="px-2 py-1 font-semibold text-gray-900 rounded-md inline-flex items-center max-w-[150px] sm:max-w-[200px]"${title} aria-current="page">${label}</span>`);
+    }).join('')}
+  </nav>`;
+const heading = (sub) => `
+  <div class="flex items-center justify-between mt-1 gap-2 h-[60px] px-5 bg-white py-4">
+    <div class="flex items-baseline gap-2"><div class="flex items-baseline text-xl font-medium gap-2">${sub}</div></div>
+    <div></div>
+  </div>`;
+// src/shared/ui/FilterBox.tsx Filter (selectedNumber = filter length, so "0" badges show)
+const filter = (header, selected) => `
+  <div class="relative inline-block text-left mt-2">
+    <div class="font-semibold text-[10px] text-white bg-[#FF4301] rounded-lg w-4 h-4 align-middle flex flex-row justify-center absolute right-[-4px] top-[-4px]" style="font-size:0.7rem;text-align:center;margin:auto">${selected}</div>
+    <div class="inline-flex w-full justify-center gap-x-1.5 rounded-md bg-white px-3 py-2 text-sm cursor-pointer text-gray-900 hover:bg-gray-50">
+      ${esc(header)}
+      ${arrowDown('-mr-1 pt-1 size-3 text-gray-400 my-auto')}
+      ${arrowUp('-mr-1 pt-1 size-3 text-gray-400 my-auto hidden')}
+      ${triangleUp('absolute -bottom-2.5 opacity-0 transition duration-200 ease-out')}
+    </div>
+  </div>`;
+
+/* ---------- AI Models list behind the drawer (ai-training-new/index.tsx) ---------- */
+const MODELS = [
+  { name: 'ODC_Paratha_v1', createdAt: Date.UTC(2026, 11, 2, 5, 34, 51), updatedAt: Date.UTC(2026, 11, 2, 9, 1, 9), type: 'ODC Model 1', images: 160, total: '03:26:18', classes: ['Paratha', 'Paratha_Overlap'] },
+  { name: 'IC_Shape_v1', createdAt: Date.UTC(2026, 11, 4, 10, 47, 36), updatedAt: Date.UTC(2026, 11, 4, 12, 32, 44), type: 'IC Model 2', images: 160, total: '01:45:08', classes: ['circle', 'square', 'triangle'] },
+];
+const TITLES = ['Model Name', 'Date Created', 'Model Type', 'Training Data', 'Training Status', 'Last Updated at', 'Time', 'Classes', 'Actions'];
+const TITLE_INFO = { 'Model Type': COPY.modelType, Time: COPY.time, Classes: COPY.classes };
+const WIDTHS = [null, null, null, null, null, null, null, null, 100];
+const modelsTh = (title) => {
+  let inner = esc(title);
+  if (title === 'Date Created') inner = `<div class="flex cursor-pointer select-none items-center justify-center gap-1">${esc(title)}<span class="inline-block text-gray-500">▲</span></div>`;
+  if (TITLE_INFO[title]) inner = `<span class="inline-flex items-center justify-center gap-1 whitespace-nowrap">${inner}${infoTip(TITLE_INFO[title], { cls: 'text-white' })}</span>`;
+  return `<th scope="col" class="group sticky top-0 z-10 px-2 py-2 pt-4 pb-4 text-center text-base font-medium text-white">${inner}<div class="absolute top-2.5 right-0 bottom-2.5 w-0.5 cursor-col-resize rounded-2xl bg-white group-last:hidden"></div></th>`;
+};
+const td = (inner, cls = '', attrs = '') => `<td class="px-2 py-2 text-black overflow-visible ${cls}" ${attrs}><div class="flex h-full w-full items-center justify-center text-center">${inner}</div></td>`;
+const iButton = '<button title="More Details" class="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[#6B4EFF] text-[10px] font-semibold text-[#6B4EFF] transition-colors hover:bg-[#6B4EFF] hover:text-white">i</button>';
+const modelRow = (m) => `
+  <tr class="min-h-[500px] cursor-pointer hover:bg-gray-100 cursor-pointer">
+    ${td(`<div class="flex items-center gap-2">${esc(m.name)}</div>`)}
+    ${td(esc(new Date(m.createdAt).toLocaleString('en-in')))}
+    ${td(esc(m.type))}
+    ${td(String(m.images))}
+    ${td('<div class="flex flex-col items-center"><div style="color:#2A3" class="flex items-center gap-1">Training Completed</div></div>')}
+    ${td(esc(new Date(m.updatedAt).toLocaleString('en-in')))}
+    ${td(`<div class="flex items-center gap-2 text-xs"><span class="font-normal">Total Time: ${esc(m.total)}</span>${iButton}</div>`)}
+    ${td(`<div class="flex w-fit flex-wrap items-center justify-center gap-1">${m.classes.map(classChip).join('')}</div>`)}
+    ${td(`<div class="relative flex justify-center"><div class="cursor-pointer rounded-full p-1 hover:bg-gray-100">${THREE_DOTS}</div></div>`)}
+  </tr>`;
+const modelsPage = () => `
+  ${rail('models')}
+  <div class="h-full min-h-screen md:ml-[80px]">
+    ${heading(breadcrumb([{ label: W.project }, { label: 'AI Models', info: COPY.modelsHeading }]))}
+    <div class="flex h-[calc(100vh-90px)]">
+      <div class="flex-1 overflow-y-auto px-0 pb-8">
+        <div class="flex min-h-full flex-col">
+          <div class="flex shrink-0 items-center justify-between px-5 pb-2 pt-5">
+            <div class="z-30 flex shrink-0 flex-row gap-8 self-end pb-1">
+              ${filter('Model Type', 0)}${filter('Classes Present', 0)}${filter('Capture', 0)}${filter('Is Archived', 1)}
+            </div>
+            ${button('+ Train AI Model', { act: 'drawer-open' })}
+          </div>
+          <div class="flex flex-1 flex-col justify-start px-5 pb-5 pt-0">
+            <div class="placeholder:*: relative flex w-full flex-col border-b border-gray-200 shadow-md sm:rounded-lg">
+              <div class="w-full shrink-0">
+                <div class="flow-root h-full w-full overflow-x-auto !h-auto" data-models-table>
+                  <div class="w-max min-w-full">
+                    <table class="min-w-full max-h-full divide-y divide-gray-300">
+                      <colgroup>${TITLES.map(() => '<col>').join('')}</colgroup>
+                      <thead class="sticky top-0 z-10"><tr class="bg-f-primary relative">${TITLES.map(modelsTh).join('')}</tr></thead>
+                      <tbody class="max-h-full min-h-[800px] divide-y divide-gray-200 overflow-y-auto bg-white !min-h-0">${MODELS.map(modelRow).join('')}</tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+/* Table.tsx fullWidth: Actions keeps 100px, the other eight columns share what is left. */
+const sizeColumns = () => {
+  const box = app.querySelector('[data-models-table]');
+  if (!box) return;
+  const w = box.offsetWidth;
+  const each = Math.max((w - 100) / 8, 0);
+  box.querySelectorAll('col').forEach((col, i) => { col.style.width = `${WIDTHS[i] || each}px`; });
+};
+
+/* ---------- the dataset tree (subDatasetMap of the capture) ----------
+   Level 1 = dataset folders (recipe folders + custom folders from step 2), Level 2 = the four fixed time slots
+   (backend PythonRecommendationService.INTERVAL_SUBFOLDERS), Level 3 = date folders with the images. */
+const tree = () => {
+  const shared = CRA.load();
+  const roots = CRA.FOLDERS.map((f) => ({
+    id: f.id, name: f.name, classes: f.classes,
+    slots: CRA.SLOTS.map((s) => ({ id: `${f.id}|${s}`, name: s, dates: f.dates[s] || [] })),
+  }));
+  (shared.customFolders || []).forEach((cf) => roots.push({
+    id: `custom-${cf.id}`, name: cf.name, classes: cf.classes || [],
+    slots: CRA.SLOTS.map((s) => ({ id: `custom-${cf.id}|${s}`, name: s, dates: [] })),
+  }));
+  return roots;
+};
+const datesOfRoot = (r) => r.slots.flatMap((s) => s.dates);
+const allDates = (roots) => roots.flatMap(datesOfRoot);
+const isValid = (d) => !!(d.annotated && d.images && d.annotated == d.images); // dataset.tsx getValidFolder
+const totals = (dates) => dates.reduce((t, d) => ({ annotated: t.annotated + (d.annotated || 0), images: t.images + (d.images || 0) }), { annotated: 0, images: 0 });
+const rootOfDate = (roots, id) => roots.find((r) => datesOfRoot(r).some((d) => d.id === id));
+
+/* ---------- UI state ---------- */
+const initialUI = () => ({
+  drawer: true,
+  sel: new Set(STATE === 'blocked' ? ['circle-0612-0712'] : ['mixed-0612-0812']),
+  open: STATE === 'blocked'
+    ? { cc: true, l1: { circle: true }, l2: { 'circle|06:00 - 12:00': true } }
+    : { cc: true, l1: { mixed: true }, l2: { 'mixed|06:00 - 12:00': true, 'mixed|12:00 - 18:00': true } },
+  modal: null,
+  nextTip: true, // Next's error bubble is shown open (as if hovered) when Next is disabled
+});
+const UI = initialUI();
+if (STATE === 'counts' && AFTER) UI.modal = { key: 'l3:mixed-0612-0812' };
+
+/* ---------- checkbox states (dataset.tsx, cameraConfigRow / DatasetRow / SubdatasetRow / FolderRow) ---------- */
+const selected = () => [...UI.sel];
+const anyValid = (roots) => allDates(roots).some(isValid);
+const areAllSelected = (roots) => { const v = allDates(roots).filter(isValid); return v.length > 0 && v.every((d) => UI.sel.has(d.id)); };
+const allState = (roots) => (areAllSelected(roots) ? 'checked' : UI.sel.size ? 'partial' : 'unchecked');
+const ccState = (roots) => (areAllSelected(roots) ? 'checked' : UI.sel.size > 0 ? 'partial' : 'unchecked');
+const l1State = (root) => {
+  const v = datesOfRoot(root).filter(isValid);
+  if (v.length > 0 && v.every((d) => UI.sel.has(d.id))) return 'checked';
+  return datesOfRoot(root).some((d) => UI.sel.has(d.id)) ? 'partial' : 'unchecked';
+};
+const l2State = (slot) => {
+  if (!slot.dates.length) return 'unchecked';
+  if (slot.dates.every((d) => UI.sel.has(d.id))) return 'checked';
+  return slot.dates.some((d) => UI.sel.has(d.id)) ? 'partial' : 'unchecked';
+};
+/* Toggles, as written in dataset.tsx (an L1 / L2 / capture click only ever adds when one of its folders can't be picked). */
+const toggleAll = (roots) => {
+  const all = areAllSelected(roots);
+  UI.sel = new Set(all ? [] : allDates(roots).filter(isValid).map((d) => d.id));
+};
+const toggleCC = (roots) => {
+  const ids = allDates(roots);
+  const allSel = ids.every((d) => UI.sel.has(d.id));
+  UI.sel = new Set(allSel ? [] : ids.filter(isValid).map((d) => d.id));
+};
+const toggleGroup = (dates) => {
+  if (!dates.length) return;
+  const allSel = dates.every((d) => UI.sel.has(d.id));
+  dates.forEach((d) => { if (allSel) UI.sel.delete(d.id); else if (isValid(d)) UI.sel.add(d.id); });
+};
+
+/* ---------- Next checks ---------- */
+const quote = (c) => `"${c}"`;
+const todayError = (roots) => {
+  if (!UI.sel.size) return anyValid(roots) ? 'Select at least one dataset for each Capture' : 'Annotated Images are missing in some captures. Please check.';
+  // ODC + Segmentation models: each absent class needs a selected folder whose classes don't include it.
+  const missing = ABSENT.filter((cls) => !selected().some((id) => { const r = rootOfDate(roots, id); return r && !r.classes.includes(cls); }));
+  if (!missing.length) return '';
+  return missing.length === 1
+    ? `Select at least one folder where absent class ${quote(missing[0])} is not present`
+    : `Select at least one folder where absent classes ${missing.map(quote).join(', ')} are not present`;
+};
+const selectedDates = (roots) => allDates(roots).filter((d) => UI.sel.has(d.id));
+const learnsFrom = (roots, mod) => {
+  const c = CRA.sumCounts(selectedDates(roots));
+  return { n: c.images - (c.bypass[mod.name] || 0), of: c.images };
+};
+const afterError = (roots) => {
+  if (!UI.sel.size) return anyValid(roots) ? 'Select at least one dataset for each Capture' : 'Annotated Images are missing in some captures. Please check.';
+  const c = CRA.sumCounts(selectedDates(roots));
+  for (const m of MODEL.modules) {
+    if (c.images - (c.bypass[m.name] || 0) <= 0) return `${m.name} has no images to learn from in the selected folders.`;
+  }
+  for (const m of MODEL.modules) {
+    for (const cls of m.classes) {
+      const r = c.rows.find((x) => x.module === m.name && x.cls === cls);
+      if (!r || !r.labels) return `${cls} has no labels in the selected folders.`;
+    }
+  }
+  // Absent check: a selected folder without the class, or selected images where it is marked absent.
+  const missing = ABSENT.filter((cls) => {
+    const folderWithout = selected().some((id) => { const r = rootOfDate(roots, id); return r && !r.classes.includes(cls); });
+    const marked = c.rows.some((x) => x.cls === cls && x.absent > 0);
+    return !folderWithout && !marked;
+  });
+  if (!missing.length) return '';
+  return missing.length === 1
+    ? `Select at least one folder without absent class ${quote(missing[0])}, or images where it is marked absent`
+    : `Select at least one folder without absent classes ${missing.map(quote).join(', ')}, or images where they are marked absent`;
+};
+
+/* ---------- Label counts (After) ---------- */
+const countsLink = (key) => `<span class="cursor-pointer hover:underline hover:opacity-80 transition-all inline-block text-sm" data-act="counts" data-key="${esc(key)}"><span class="font-medium text-f-primary">Label counts</span></span>`;
+const countDiv = (t) => `<div style="color:${t.annotated > 0 ? (t.annotated == t.images ? 'green' : 'yellow') : 'red'}">${t.annotated}/${t.images}</div>`;
+const right = (t, key) => (AFTER
+  ? `<div class="flex items-baseline gap-4">${t.annotated > 0 ? countsLink(key) : ''}${countDiv(t)}</div>`
+  : countDiv(t));
+/* Row key → path + date folders */
+const rowInfo = (roots, key) => {
+  const [lvl, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+  if (lvl === 'cc') return { path: [W.capture], dates: allDates(roots) };
+  if (lvl === 'l1') { const r = roots.find((x) => x.id === id); return r && { path: [W.capture, r.name], dates: datesOfRoot(r) }; }
+  if (lvl === 'l2') {
+    for (const r of roots) { const s = r.slots.find((x) => x.id === id); if (s) return { path: [W.capture, r.name, s.name], dates: s.dates }; }
+  }
+  if (lvl === 'l3') {
+    for (const r of roots) for (const s of r.slots) { const d = s.dates.find((x) => x.id === id); if (d) return { path: [W.capture, r.name, s.name, d.name], dates: [d] }; }
+  }
+  return null;
+};
+/* Same pop-up as Screen B (datasets.html): Modal.tsx shell, path line, totals line, one table grouped by module. */
+const DASH = '<span class="text-gray-400">—</span>';
+const countsModal = (roots) => {
+  const info = UI.modal && rowInfo(roots, UI.modal.key);
+  if (!info) return '';
+  const c = CRA.sumCounts(info.dates);
+  const cell = (inner, cls = '', attrs = '') => `<td class="px-3 py-2 ${cls}"${attrs}>${inner}</td>`;
+  const body = CRA.MODULES.map((mod) => {
+    const rows = c.rows.filter((r) => r.module === mod.name);
+    const bypassed = c.bypass[mod.name] || 0;
+    if (!rows.length && !bypassed) return '';
+    const span = rows.length + (bypassed ? 1 : 0);
+    const modCell = cell(esc(mod.name), 'align-top pt-[11px] font-medium', span > 1 ? ` rowspan="${span}"` : '');
+    const trs = rows.map((r, i) => `<tr>${i === 0 ? modCell : ''}${cell(classChip(r.cls))}${cell(r.labels)}${cell(mod.canBeAbsent.includes(r.cls) ? r.absent : DASH)}</tr>`);
+    if (bypassed) {
+      trs.push(`<tr>${rows.length ? '' : modCell}${cell(`<span class="inline-flex items-center gap-1.5"><span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700">Bypassed</span>${infoTip(COPY.bypassed)}</span>`, '', ' colspan="2"')}${cell(`${bypassed} image${bypassed === 1 ? '' : 's'}`)}</tr>`);
+    }
+    return trs.join('');
+  }).join('');
+  return `
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 transition-opacity duration-300 opacity-100" role="dialog" aria-modal="true" data-act="noop">
+    <div class="relative w-full max-w-md transform rounded-lg bg-white shadow-lg outline-none transition-transform duration-300 scale-100" tabindex="-1" style="max-width:34rem">
+      <div class="flex items-center justify-between border-b-[1px] p-5">
+        <h3 class="font-semibold flex items-center gap-1.5">Label counts</h3>
+        ${IO_CLOSE}
+      </div>
+      <div class="overflow-auto p-5">
+        <p class="text-sm text-gray-500">${esc(info.path.join(' › '))}</p>
+        <p class="mb-4 text-sm text-gray-700">${c.images} images · ${c.annotated} annotated</p>
+        <div class="max-h-[55vh] overflow-y-auto rounded-md border border-gray-200">
+          <table class="w-full text-left text-sm">
+            <thead class="sticky top-0 bg-gray-50">
+              <tr>
+                <th class="px-3 py-2 font-medium">Module</th>
+                <th class="px-3 py-2 font-medium">Class</th>
+                <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Labels${infoTip(COPY.labels)}</span></th>
+                <th class="px-3 py-2 font-medium"><span class="inline-flex items-center gap-1 whitespace-nowrap">Marked absent${infoTip(COPY.markedAbsent)}</span></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-200">${body}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="border-t-[1px] p-5">
+        <div class="flex justify-end">${button('Close', { act: 'modal-close' })}</div>
+      </div>
+    </div>
+  </div>`;
+};
+
+/* ---------- tree rows ---------- */
+const l3Row = (d) => {
+  const dis = !d.images || !d.annotated || d.annotated < d.images;
+  const tip = !d.images ? COPY.noImages : d.annotated < d.images ? COPY.notAnnotated : '';
+  return `
+  <div class="flex items-center justify-between border-b border-b-[#B4B6B8] pb-1 pl-[70px]" data-act="noop">
+    <div class="flex items-center gap-2">
+      <div class="relative inline-flex items-center" ${dis && tip ? `data-tip="${esc(tip)}" data-tip-pos="top"` : ''}>${tsc(UI.sel.has(d.id) ? 'checked' : 'unchecked', { act: 'cb-l3', id: d.id, disabled: dis })}</div>
+      <div class="w-[200px] overflow-hidden text-ellipsis">${esc(d.name)}</div>
+    </div>
+    ${right({ annotated: d.annotated, images: d.images }, `l3:${d.id}`)}
+  </div>`;
+};
+const l2Row = (slot) => {
+  const open = !!UI.open.l2[slot.id];
+  return `
+  <div data-act="noop">
+    <div class="flex flex-col pl-14 pt-1">
+      <div class="flex cursor-pointer items-center justify-between gap-5 border-b border-[#B4B6B8] pb-1" data-act="l2-toggle" data-id="${esc(slot.id)}">
+        <div class="flex items-center gap-2">
+          ${chevron(`h-6 transform transition-transform ${open ? 'rotate-180' : ''}`)}
+          ${tsc(l2State(slot), { act: 'cb-l2', id: slot.id })}
+          <div class="w-[200px] truncate">${esc(slot.name)}</div>
+        </div>
+        ${right(totals(slot.dates), `l2:${slot.id}`)}
+      </div>
+      ${open ? slot.dates.map(l3Row).join('') : ''}
+    </div>
+  </div>`;
+};
+const l1Row = (root) => {
+  const open = !!UI.open.l1[root.id];
+  return `
+  <div data-act="noop">
+    <div class="flex flex-col pl-4 pt-1">
+      <div class="flex cursor-pointer items-start justify-between gap-5 border-b border-[#B4B6B8] pb-1" data-act="l1-toggle" data-id="${esc(root.id)}">
+        <div class="flex items-start gap-5">
+          <div class="flex items-center pt-1 w-6">${chevron(`h-6 transition-transform ${open ? 'rotate-180' : ''}`)}</div>
+          <div class="flex items-center" data-act="noop"><div class="relative inline-flex items-center">${tsc(l1State(root), { act: 'cb-l1', id: root.id })}</div></div>
+          <div class="flex items-start gap-[50px] pt-2"><div class="w-[400px] truncate">${esc(root.name)}</div></div>
+        </div>
+        ${right(totals(datesOfRoot(root)), `l1:${root.id}`)}
+      </div>
+      ${open ? `<div class="ml-8 flex flex-col gap-2 pt-2">${root.slots.map(l2Row).join('')}</div>` : ''}
+    </div>
+  </div>`;
+};
+const captureRow = (roots) => {
+  const open = UI.open.cc;
+  const t = totals(allDates(roots));
+  return `
+  <div data-act="noop">
+    <div class="flex flex-col px-4 py-2 ">
+      <div class="flex cursor-pointer items-start gap-5 border-b border-[#B4B6B8] pb-1" data-act="cc-toggle">
+        <div class="w-[30px] shrink-0 pt-2">${chevron(`h-6 transition-transform duration-200 ${open ? 'rotate-180' : 'rotate-0'}`)}</div>
+        <div class="flex shrink-0 items-start" data-act="noop">${tsc(ccState(roots), { act: 'cb-cc', disabled: roots.length === 0 })}</div>
+        <div class="flex shrink-0 items-start gap-[50px] pt-2">
+          <div class="w-[200px] truncate">${esc(W.variant)}</div>
+          <div class="w-[200px] truncate">${esc(CAMERA)}</div>
+          <div class="w-[200px] truncate">${esc(W.capture)}</div>
+        </div>
+        ${AFTER && t.annotated > 0 ? `<div class="ml-auto flex w-0 justify-end whitespace-nowrap pt-[10px]">${countsLink('cc:')}</div>` : ''}
+      </div>
+      ${open ? `<div class="ml-8 flex flex-col gap-2 pt-2">${roots.length ? roots.map(l1Row).join('') : '<div class="text-gray-500 italic py-2">No datasets available</div>'}</div>` : ''}
+    </div>
+  </div>`;
+};
+const learnsLines = (roots, err) => MODEL.modules.map((m) => {
+  const { n, of } = learnsFrom(roots, m);
+  const bad = err === `${m.name} has no images to learn from in the selected folders.`;
+  return `<div class="mt-2 flex items-center gap-1.5 text-sm ${bad ? 'text-red-500' : 'text-gray-700'}"><span><span class="font-semibold">${esc(m.name)}</span> · learns from ${n} of ${of} images</span>${infoTip(COPY.learnsFrom(m.name))}</div>`;
+}).join('');
+
+/* ---------- drawer ---------- */
+const TL = ['Model Name', 'Modules & Classes', 'Datasets', 'Model Configuration', 'Review'];
+const timeline = (step) => `
+  <div class="relative flex flex-col gap-20">
+    <div class="absolute left-2.5 top-0 h-full w-0.5 bg-gray-200"><div class="w-full bg-f-primary duration-75" style="height:${(100 * (step - 1)) / (TL.length - 1)}%"></div></div>
+    ${TL.map((t, i) => `
+    <div class="z-20 flex items-center gap-4 bg-white py-4">
+      <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-center duration-75 ${step >= i + 1 ? 'bg-f-primary' : 'border-[1px] bg-white'} font-[700] text-white">${step > i + 1 ? '✔' : ''}</div>
+      <span class="inline-flex items-center gap-1" style="font-weight:${step === i + 1 ? '600' : '400'};color:${step === i + 1 ? 'black' : 'gray'}">${esc(t)}</span>
+    </div>`).join('')}
+  </div>`;
+const datasetStep = (roots) => {
+  const err = AFTER ? afterError(roots) : todayError(roots);
+  const disabled = !!err;
+  const nextBtn = disabled
+    ? button('Next', { disabled: true, className: 'cursor-pointer bg-[#6B4EFF] text-white', act: 'next' })
+    : button('Next', { className: 'cursor-pointer bg-[#6B4EFF] text-white', act: 'next', info: COPY.next });
+  const bubble = disabled
+    ? `<div role="tooltip" data-next-tip class="${TIP_CLASS}" style="position:absolute;left:0;bottom:calc(100% + 8px);max-width:300px;z-index:99999;${UI.nextTip ? '' : 'display:none'}">${esc(err)}</div>`
+    : '';
+  return `
+  <div class="flex h-[calc(100vh-120px)] min-h-0 flex-col overflow-hidden">
+    <div class="min-h-0 flex-1 overflow-y-auto p-4" data-keep-scroll="tree">
+      <h3 class="flex items-center gap-1.5 text-xl font-semibold">Datasets${infoTip(COPY.stepDatasets)}</h3>
+      ${AFTER ? learnsLines(roots, err) : ''}
+      <div class="flex items-center border-b py-2">
+        ${tsc(allState(roots), { act: 'cb-all' })}
+        <label class="inline-block text-black select-none cursor-pointer mb-1 text-sm font-semibold pt-2"><span class="inline-flex items-center gap-1">Select All <span class="text-red-500"></span>${infoTip(COPY.selectAll)}</span></label>
+      </div>
+      ${captureRow(roots)}
+    </div>
+    <div class="z-20 flex w-[960px] shrink-0 justify-between bg-white pt-5 mt-5">
+      <div class="flex items-center gap-2">
+        ${button('Back', { variant: 'border', act: 'back', info: COPY.back })}
+        <div class="relative inline-flex items-center" data-next-wrap="${disabled ? '1' : ''}">${nextBtn}${bubble}</div>
+      </div>
+      ${button('Cancel', { variant: 'border', act: 'drawer-close', info: COPY.cancel })}
+    </div>
+  </div>`;
+};
+const drawer = (roots) => `
+  <div class="fixed bottom-0 left-0 right-0 top-0 z-50 bg-[#00000020]" data-act="drawer-close">
+    <div class="absolute bottom-0 right-0 top-0 flex grow flex-col bg-[#fff]" data-act="noop">
+      <div class="flex items-center justify-between border-[1px] border-b-[#E3E5E5] p-3 text-[16px] font-[600]">
+        <div class="flex items-center gap-1.5">Train AI Model</div>
+        <div class="relative inline-flex items-center" data-tip="${esc(COPY.closeDrawer)}" data-tip-pos="left"><div class="cursor-pointer" data-act="drawer-close">X</div></div>
+      </div>
+      <div class="flex h-full">
+        <div class="sticky top-0 col-span-4 flex h-fit px-10 py-5">${timeline(3)}</div>
+        <div class="col-span-8 h-full overflow-y-auto border-l-[1px] border-gray-300 p-6">${datasetStep(roots)}</div>
+      </div>
+    </div>
+  </div>`;
+
+/* ---------- render ---------- */
+const render = () => {
+  CRA.hideTip();
+  const roots = tree();
+  if (UI.modal && !rowInfo(roots, UI.modal.key)) UI.modal = null;
+  CRA.withScroll(app, () => {
+    app.innerHTML = `${modelsPage()}${UI.drawer ? drawer(roots) : ''}${UI.modal && UI.drawer ? countsModal(roots) : ''}`;
+  });
+  sizeColumns();
+};
+
+/* ---------- events ---------- */
+app.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+  const roots = tree();
+  const id = el.dataset.id;
+  switch (act) {
+    case 'noop': return;
+    case 'nav': CRA.nav(el.dataset.to); return;
+    case 'drawer-open': Object.assign(UI, initialUI(), { nextTip: false }); break;
+    case 'drawer-close': UI.drawer = false; UI.modal = null; break;
+    case 'back': return; // step 2 (Modules & Classes) is not part of this prototype
+    case 'next': return; // step 4 (Model Configuration) is not part of this prototype
+    case 'cc-toggle': UI.open.cc = !UI.open.cc; break;
+    case 'l1-toggle': UI.open.l1[id] = !UI.open.l1[id]; break;
+    case 'l2-toggle': UI.open.l2[id] = !UI.open.l2[id]; break;
+    case 'cb-all': toggleAll(roots); break;
+    case 'cb-cc': if (el.dataset.disabled) return; toggleCC(roots); break;
+    case 'cb-l1': { const r = roots.find((x) => x.id === id); if (r) toggleGroup(datesOfRoot(r)); break; }
+    case 'cb-l2': { for (const r of roots) { const s = r.slots.find((x) => x.id === id); if (s) toggleGroup(s.dates); } break; }
+    case 'cb-l3': if (el.dataset.disabled) return; if (UI.sel.has(id)) UI.sel.delete(id); else UI.sel.add(id); break;
+    case 'counts': UI.modal = { key: el.dataset.key }; break;
+    case 'modal-close': UI.modal = null; break;
+    default: return;
+  }
+  if (act.startsWith('cb-')) UI.nextTip = false; // the bubble follows the pointer after the first change
+  render();
+});
+/* Next's error bubble (Tooltip position "top-start", left edge on the trigger), on hover after the 150ms delay. */
+let nextTimer = null;
+const setNextTip = (on) => {
+  UI.nextTip = on;
+  const tip = app.querySelector('[data-next-tip]');
+  if (tip) tip.style.display = on ? '' : 'none';
+};
+app.addEventListener('mouseover', (e) => {
+  const wrap = e.target.closest('[data-next-wrap="1"]');
+  if (!wrap || UI.nextTip) return;
+  clearTimeout(nextTimer);
+  nextTimer = setTimeout(() => setNextTip(true), 150);
+});
+app.addEventListener('mouseout', (e) => {
+  const wrap = e.target.closest('[data-next-wrap="1"]');
+  if (!wrap || (e.relatedTarget && wrap.contains(e.relatedTarget))) return;
+  clearTimeout(nextTimer);
+  setNextTip(false);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && UI.modal) { UI.modal = null; render(); } });
+CRA.onStateChange(render);
+window.addEventListener('resize', sizeColumns);
+render();
+setTimeout(sizeColumns, 50); // again once the Tailwind CDN has styled the page
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(sizeColumns);
+window.addEventListener('load', sizeColumns);
+CRA.mountModeSwitch();
+</script>
+</body>
+</html>

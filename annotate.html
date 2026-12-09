@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotation Job – Frinks Vision</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@100..900&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="assets.js"></script><script src="proto.js"></script>
+<link rel="stylesheet" href="proto.css">
+<style>
+  /* Canvas labels: ScreenLabel / CanvaTextV2 draw bold Arial. */
+  .ann-svg text { font-family: Arial, Helvetica, sans-serif; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* Screen C – Annotation Job (steps 6–11). Replica of frinksvision-frontend v26.18:
+   src/modules/project/anotation-job-temp/{index,ModuleDrawer,moduleItemNew,ConfigurationClass,ConfigurationLabels,saveValidation}.tsx,
+   src/shared/ui/{Pagination,Button,Modal,Select,SelectInput,Toggle,Checkbox,Table}.tsx, src/shared/components/{CopyModuleSelect,ClassChip}.tsx,
+   src/shared/layouts/project/{index,sidebar}.tsx, src/modules/project/assembly/components/Actions.tsx, src/canvas/* (box, mask, label look). */
+(() => {
+'use strict';
+const AFTER = CRA.after;
+const STATE = CRA.state || 'default';
+const PRESSED = new URLSearchParams(location.search).get('pressed') === '1';
+const esc = CRA.esc;
+
+/* ---------- Sample world ---------- */
+const FOLDER = CRA.FOLDERS.find((f) => f.id === 'mixed');
+const SLOT_NAME = '06:00 - 12:00';
+const DATE = FOLDER.dates[SLOT_NAME][0];            // 08-Dec-2026, 80 images, all annotated
+const TOTAL = DATE.images;
+const MODS = CRA.MODULES;                           // ODC_1, IC_3, SEG_1 (sorted by createdAt)
+const modByName = (n) => MODS.find((m) => m.name === n);
+const COUNT = { ODC_1: '1. ', IC_3: '4. ', SEG_1: '5. ' }; // getCount(): child modules by createdAt (POT_1 = 2, SA_1 = 3)
+const SA_NAMES = ['Paratha 1', 'Paratha 2', 'Paratha 3']; // SA_1 output names (one area per tracked Paratha)
+const SEG = ['Paratha_OK', 'Paratha_Undercooked', 'Paratha_Overcooked'];
+const folderHas = (c) => FOLDER.classes.includes(c);
+
+/* ---------- Copy (brief, exact) ---------- */
+const RULE_TIP = 'Every class of this image’s folder needs a label or an Absent mark, unless its module is bypassed. When the folder has several IC classes of one module, one of them is enough.';
+const BYPASS_TIP = 'This module’s model won’t learn from this image, even if labels are drawn. Bypass stays on for the next images until you switch it off.';
+const absentTip = (c) => `No ${c} on this image. The model is still shown this image, as one without ${c}.`;
+const ABSENT_OFF_TIP = 'Delete its labels on this image to mark it absent.';
+const REST_TIP = 'Marks every class of this module with no labels on this image as absent.';
+const NA_TIP = 'Paratha is marked absent on this image.';
+const BLOCKED_TOAST = 'Complete the highlighted modules.';
+const COPY_TIP_AFTER = 'Copies the selected modules’ labels, absent marks and Bypass (on or off) from the source image.';
+const COPY_TIP_TODAY = 'Reuse annotations from another image instead of annotating this one from scratch.';
+const FILTERS = [['all', 'All images'], ['SEG_1', 'SEG_1 bypassed'], ['IC_3', 'IC_3 bypassed'], ['ODC_1', 'ODC_1 bypassed']];
+
+/* ---------- Image names ---------- */
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+const ymd = (name) => { const [d, m, y] = name.split('-'); return `${y}${pad(MON[m])}${pad(d)}`; };
+const imageName = (dateName, i, startH) => {
+  const t = startH * 3600 + 14 * 60 + 9 + i * 43;
+  return `Image_${ymd(dateName)}${pad(Math.floor(t / 3600))}${pad(Math.floor((t % 3600) / 60))}${pad(t % 60)}${pad((i * 389) % 1000, 3)}.png`;
+};
+const imgName = (i) => imageName(DATE.name, i, 6);
+
+/* ---------- Colours ---------- */
+const hslHex = (h, s, l) => {
+  s /= 100; l /= 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const hx = (x) => Math.round(255 * x).toString(16).padStart(2, '0');
+  return `#${hx(f(0))}${hx(f(8))}${hx(f(4))}`;
+};
+// ClassChip.tsx stringToColor
+const hashString = (str) => {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) { hash = (hash << 5) - hash + str.charCodeAt(i); hash |= 0; }
+  hash ^= hash >>> 16; hash = Math.imul(hash, 0x45d9f3b); hash ^= hash >>> 16; hash = Math.imul(hash, 0x45d9f3b); hash ^= hash >>> 16;
+  return hash;
+};
+const stringToColor = (str) => hslHex((((hashString('cls-' + str) % 360) + 360) % 360), 85, 38);
+// Canvas getClassColor: hsl(count * 360/26, 100%, 60%) (the real start count is random; fixed here)
+const canvasColor = (n) => hslHex((n * (360 / 26)) % 360, 100, 60);
+const CLASS_COLOR = { Paratha: canvasColor(8), Paratha_Overlap: canvasColor(2), Paratha_OK: canvasColor(4), Paratha_Undercooked: canvasColor(20), Paratha_Overcooked: canvasColor(0) };
+const SA_COLORS = [canvasColor(13), canvasColor(15), canvasColor(24)];
+const FRAME_COLOR = canvasColor(22);
+
+/* ---------- Drawn labels per image (data) ----------
+   1–77: three parathas (ODC boxes), IC tags per CRA.icTagsOf, Paratha_Overlap box on 1–12, SEG masks on 1–20.
+   78–80: empty pan. Overrides so the shipped toasts in the brief match the drawn labels:
+   image 5 has all three SEG classes painted; image 21 has the overlap box and circle/square/triangle. */
+const BASE = CRA.baseMarks();
+const spread = (l) => (l.length === 0 ? [] : l.length === 1 ? [l[0], l[0], l[0]] : l.length === 2 ? [l[0], l[1], l[0]] : l.slice(0, 3));
+const OVERLAP_IMG = (i) => i <= 12 || i === 21;
+function baseDrawn(i) {
+  if (i >= 78) return { boxes: [], ic: [], masks: [] };
+  let ic = CRA.icTagsOf(i).slice();
+  let seg = i <= 20 ? spread(SEG.filter((c) => !BASE[i].absent.includes(c))) : [];
+  if (i === 5) seg = SEG.slice();
+  if (i === 21) ic = ['circle', 'square', 'triangle'];
+  const boxes = [0, 1, 2].map((k) => ({ id: 'b' + k, cls: 'Paratha', slot: k }));
+  if (OVERLAP_IMG(i)) boxes.push({ id: 'bov', cls: 'Paratha_Overlap', slot: 'ov' });
+  return { boxes, ic, masks: seg.map((c, k) => ({ id: 'm' + k, cls: c, slot: k })) };
+}
+const DRAWN = {};
+const drawnOf = (i) => DRAWN[i] || (DRAWN[i] = baseDrawn(i));
+const isDrawn = (i, cls) => {
+  const d = drawnOf(i);
+  return d.boxes.some((b) => b.cls === cls) || d.masks.some((m) => m.cls === cls) || d.ic.includes(cls);
+};
+const masterDrawn = () => ({ boxes: [0, 1, 2].map((k) => ({ id: 'b' + k, cls: 'Paratha', slot: k })), ic: ['circle', 'square', 'triangle'], masks: [] });
+
+/* ---------- Marks (bypass / absent) ---------- */
+let STORED = null;
+const stored = () => STORED || (STORED = CRA.marksFor());
+const LOCAL = {};   // unsaved marks on an image (scenario set-up, sticky Bypass carried by Save & Next)
+function marksOf(i) {
+  const src = LOCAL[i] || stored()[i] || { bypass: [], absent: [] };
+  return { bypass: (src.bypass || []).slice(), absent: (src.absent || []).filter((c) => !isDrawn(i, c)) };
+}
+function saveMarks(i, m) {
+  const marks = Object.assign({}, CRA.load().marks);
+  marks[i] = { bypass: m.bypass.slice(), absent: m.absent.slice() };
+  CRA.update({ marks });
+  delete LOCAL[i];
+  STORED = null;
+}
+
+/* ---------- Save & Next rules ---------- */
+const todayMissing = (i) => FOLDER.classes.filter((c) => !isDrawn(i, c));     // saveValidation.ts
+function incomplete(i) {                                                     // the new rule
+  const m = marksOf(i);
+  return MODS.filter((mod) => {
+    const cls = mod.classes.filter(folderHas);
+    if (!cls.length || m.bypass.includes(mod.name)) return false;
+    if (mod.parentClass && m.absent.includes(mod.parentClass)) return false;
+    if (mod.kind === 'IC') return !cls.some((c) => isDrawn(i, c));
+    return !cls.every((c) => isDrawn(i, c) || m.absent.includes(c));
+  }).map((mod) => mod.name);
+}
+
+/* ---------- Session state ---------- */
+const S = {
+  img: 5, open: null, sticky: [], highlight: [], saved: new Set(), sel: null, hl: null, bulk: '',
+  grid: { open: false, page: 0, filter: 'all', search: '' },
+  copy: null, del: null, shortcuts: false, ddKey: null,
+};
+const SCN = {
+  default: { img: 5, open: 'IC_3' },
+  bypass: { img: 21, open: 'SEG_1', sticky: ['SEG_1'], pin: '[data-bypass="SEG_1"] [data-tip]' },
+  absent: { img: 14, open: 'SEG_1', pin: '[data-pin="absent:Paratha_Undercooked"]' },
+  'parent-absent': { img: 80, open: 'ODC_1', pin: '[data-pin="na:SEG_1"]' },
+  blocked: { img: 22, open: 'ODC_1', sticky: ['SEG_1'], local: { 22: { bypass: ['SEG_1'], absent: [] } }, press: true },
+  grid: { img: 22, open: null, grid: true, pin: '[data-act="grid-cell"][data-n="21"][data-tip]' },
+  copy: { img: 22, open: null, copy: true, pin: '[role="dialog"] h3 [data-tip]' },
+};
+const sc = SCN[STATE] || SCN.default;
+
+/* ---------- Icons ---------- */
+const fe = (size, body, cls = '', attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${cls}" ${attrs}>${body}</svg>`;
+const I = {
+  chevronsDown: (open) => fe(24, '<polyline points="7 13 12 18 17 13"></polyline><polyline points="7 6 12 11 17 6"></polyline>', open ? 'rotate-180' : 'rotate-0'),
+  chevronsLeft: (s = 24) => fe(s, '<polyline points="11 17 6 12 11 7"></polyline><polyline points="18 17 13 12 18 7"></polyline>'),
+  chevronLeft: (s = 24) => fe(s, '<polyline points="15 18 9 12 15 6"></polyline>'),
+  chevronRight: (s = 24) => fe(s, '<polyline points="9 18 15 12 9 6"></polyline>'),
+  chevronsRight: (s = 24) => fe(s, '<polyline points="13 17 18 12 13 7"></polyline><polyline points="6 17 11 12 6 7"></polyline>'),
+  chevronDown: (s, cls) => fe(s, '<polyline points="6 9 12 15 18 9"></polyline>', cls),
+  eye: (s, cls, attrs = '') => fe(s, '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>', cls, attrs),
+  edit: (s, cls, attrs = '') => fe(s, '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>', cls, attrs),
+  trash: (s, cls, attrs = '') => fe(s, '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>', cls, attrs),
+  arrows: '<svg width="16" height="24" viewBox="0 0 16 24" fill="none" xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-gray-400" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.00048 5.29297L11.8545 9.14597L11.1475 9.85397L8.00048 6.70697L4.85448 9.85397L4.14648 9.14597L8.00048 5.29297Z" fill="#757A83"/><path fill-rule="evenodd" clip-rule="evenodd" d="M8.00048 18.707L11.8545 14.854L11.1475 14.146L8.00048 17.293L4.85448 14.146L4.14648 14.854L8.00048 18.707Z" fill="#757A83"/></svg>',
+  tick: '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" aria-hidden="true"><path d="M16.3333 3.86162C16.0907 3.61904 15.7134 3.61904 15.4708 3.86162L6.30674 12.7562L1.77862 8.30889C1.53604 8.06631 1.15869 8.09326 0.916115 8.30889C0.673537 8.55146 0.70049 8.92881 0.916115 9.17139L5.68682 13.8073C5.84854 13.969 6.06416 14.0499 6.30674 14.0499C6.54932 14.0499 6.73799 13.969 6.92666 13.8073L16.3333 4.67021C16.5759 4.48154 16.5759 4.1042 16.3333 3.86162Z" fill="#374151"/></svg>',
+  // Actions.tsx toolbar
+  information: '<svg class="w-6 h-6" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
+  fit: '<svg class="w-6 h-6" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg" style="transform:scaleX(-1);margin-right:-0.5rem"><path d="M10.6667 4H6.66667C5.95942 4 5.28115 4.28095 4.78105 4.78105C4.28095 5.28115 4 5.95942 4 6.66667V10.6667M28 10.6667V6.66667C28 5.95942 27.719 5.28115 27.219 4.78105C26.7189 4.28095 26.0406 4 25.3333 4H21.3333M21.3333 28H25.3333C26.0406 28 26.7189 27.719 27.219 27.219C27.719 26.7189 28 26.0406 28 25.3333V21.3333M17 14.5V7.5M17 7.5L13.5 10M17 7.5L20.5 10M20 17H27M27 17L24 13M27 17L24 21M4 21.3333V25.3333C4 26.0406 4.28095 26.7189 4.78105 27.219C5.28115 27.719 5.95942 28 6.66667 28H10.6667H15C16.1046 28 17 27.1046 17 26V19C17 17.8954 16.1046 17 15 17H6C4.89543 17 4 17.8954 4 19V21.3333Z" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  oneToOne: '<svg class="w-6 h-6" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10.6667 4H6.66667C5.95942 4 5.28115 4.28095 4.78105 4.78105C4.28095 5.28115 4 5.95942 4 6.66667V10.6667M28 10.6667V6.66667C28 5.95942 27.719 5.28115 27.219 4.78105C26.7189 4.28095 26.0406 4 25.3333 4H21.3333M21.3333 28H25.3333C26.0406 28 26.7189 27.719 27.219 27.219C27.719 26.7189 28 26.0406 28 25.3333V21.3333M4 21.3333V25.3333C4 26.0406 4.28095 26.7189 4.78105 27.219C5.28115 27.719 5.95942 28 6.66667 28H10.6667" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5043 11.2727V20H10.6591V13.0241H10.608L8.60938 14.277V12.6406L10.7699 11.2727H12.5043ZM15.6566 18.9858C15.3754 18.9858 15.1339 18.8864 14.9322 18.6875C14.7333 18.4886 14.6339 18.2472 14.6339 17.9631C14.6339 17.6847 14.7333 17.446 14.9322 17.2472C15.1339 17.0483 15.3754 16.9489 15.6566 16.9489C15.9293 16.9489 16.168 17.0483 16.3725 17.2472C16.5771 17.446 16.6793 17.6847 16.6793 17.9631C16.6793 18.1506 16.631 18.3224 16.5344 18.4787C16.4407 18.6321 16.3171 18.7557 16.1637 18.8494C16.0103 18.9403 15.8413 18.9858 15.6566 18.9858ZM15.6566 14.7031C15.3754 14.7031 15.1339 14.6037 14.9322 14.4048C14.7333 14.206 14.6339 13.9645 14.6339 13.6804C14.6339 13.402 14.7333 13.1648 14.9322 12.9688C15.1339 12.7699 15.3754 12.6705 15.6566 12.6705C15.9293 12.6705 16.168 12.7699 16.3725 12.9688C16.5771 13.1648 16.6793 13.402 16.6793 13.6804C16.6793 13.8707 16.631 14.044 16.5344 14.2003C16.4407 14.3537 16.3171 14.4759 16.1637 14.5668C16.0103 14.6577 15.8413 14.7031 15.6566 14.7031ZM21.9496 11.2727V20H20.1044V13.0241H20.0533L18.0547 14.277V12.6406L20.2152 11.2727H21.9496Z" fill="black"/></svg>',
+  box: (active) => { const c = active ? '#6B4EFF' : '#0E0F0F'; return `<svg class="${active ? 'text-f-primary ' : ''}w-6 h-6" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="4.5" y="4.5" width="23" height="23" fill="none" stroke="${c}" stroke-width="${active ? 2 : 1}"/><circle cx="4" cy="4" r="4" fill="${c}"/><circle cx="4" cy="28" r="4" fill="${c}"/><circle cx="28" cy="4" r="4" fill="${c}"/><circle cx="28" cy="28" r="4" fill="${c}"/></svg>`; },
+  poly: '<svg class="w-6 h-6" width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.36 9.28L16 16.0133L27.64 9.28M16 29.44V16M28 21.3333V10.6667C27.9995 10.199 27.8761 9.73975 27.6421 9.33489C27.408 8.93002 27.0717 8.59382 26.6667 8.36L17.3333 3.02667C16.9279 2.79262 16.4681 2.6694 16 2.6694C15.5319 2.6694 15.0721 2.79262 14.6667 3.02667L5.33333 8.36C4.92835 8.59382 4.59197 8.93002 4.35795 9.33489C4.12392 9.73975 4.00048 10.199 4 10.6667V21.3333C4.00048 21.801 4.12392 22.2603 4.35795 22.6651C4.59197 23.07 4.92835 23.4062 5.33333 23.64L14.6667 28.9733C15.0721 29.2074 15.5319 29.3306 16 29.3306C16.4681 29.3306 16.9279 29.2074 17.3333 28.9733L26.6667 23.64C27.0717 23.4062 27.408 23.07 27.6421 22.6651C27.8761 22.2603 27.9995 21.801 28 21.3333Z" stroke="#0E0F0F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  brush: (active) => { const c = active ? '#6B4EFF' : '#0E0F0F'; return `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" class="${active ? 'text-f-primary ' : ''}w-6 h-6"><path d="M20.2402 8.625C20.2402 8.48812 20.2946 8.35687 20.3912 8.26031C20.4879 8.16362 20.6191 8.1093 20.7559 8.1093C20.8926 8.1093 21.0238 8.16362 21.1205 8.26031C21.2171 8.35687 21.2715 8.48812 21.2715 8.625V22.7344H0.318359V1.78125H16.3496C16.486 1.78125 16.6173 1.83563 16.7143 1.93219C16.811 2.02892 16.8653 2.1601 16.8653 2.29688C16.8653 2.43365 16.811 2.56483 16.7143 2.66156C16.6174 2.75808 16.4863 2.81234 16.3496 2.8125H1.34961V21.7031H20.2402V8.625Z" stroke="${c}" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.45377 10.0723C9.34462 10.1548 9.20722 10.1905 9.07174 10.1717C8.93627 10.1525 8.81393 10.0808 8.73143 9.97156C8.64374 9.79043 8.63205 9.58953 8.83221 9.24921C9.36619 8.91399 9.95458 8.73102 10.5549 8.68765C11.2055 8.74718 12.1416 9.0364 13.2328 9.73062C14.0567 10.6079 14.6306 11.7252 14.8631 13.1122C14.8172 13.7595 14.686 14.4008 14.4797 15.0317C14.206 15.6523 13.7827 16.3278 13.2352 16.9292C12.5864 17.4556 11.8561 17.9019 10.2258 18.5323C9.36096 18.7016 8.48534 18.7602 7.72362 18.7123C6.97971 18.5623 6.26815 18.3008 5.60627 17.9183C5.01424 17.4087 4.51268 16.7694 4.12034 16.0025C3.76826 14.7928 4.09268 14.4266 4.84784 14.5559C5.37471 14.5405 5.7319 14.4158 5.99909 14.1739C6.16596 13.8411 6.22315 13.4905 6.27893 12.8159C6.37831 12.2848 6.59252 11.6919 6.96659 11.0572C7.30221 10.8491 7.68612 10.9395 7.89424 11.2752C7.80377 11.6595 7.52627 12.1302 7.37627 12.545C7.30362 12.9336 7.2694 13.3283 7.25065 13.5791C7.21924 13.8416 7.15877 14.1195 7.05237 14.4073C6.83534 14.7777 6.56534 15.0781 6.24518 15.3102C5.87487 15.4756 5.54674 15.5572 5.21759 15.6034C5.13616 15.7485 5.38268 16.2153 5.75909 16.6958C6.20065 17.0755 6.70174 17.3652 7.2558 17.5686C7.85393 17.6895 8.48393 17.7289 9.22502 17.6792C9.96846 17.5339 10.4564 17.4083 11.3742 16.9902C11.9944 16.6109 12.5316 16.1755 12.9661 15.6978C13.283 15.193 13.5178 14.6595 13.6903 14.1327C13.7963 13.6156 13.8319 13.1103 13.6571 12.0641C13.4274 11.5536 13.0875 11.0455 12.5766 10.5266C11.9414 10.1 11.2449 9.81828 10.8947 9.74421C10.5516 9.7189 9.97315 9.80468 9.45377 10.0723ZM14.6217 8.29156C14.525 8.38825 14.3938 8.44257 14.2571 8.44257C14.1203 8.44257 13.9891 8.38825 13.8924 8.29156C13.7958 8.19487 13.7415 8.06378 13.7415 7.9271C13.7415 7.79042 13.7958 7.65934 13.8924 7.56265L21.0894 0.36565C21.254 0.201025 21.5213 0.201025 21.6859 0.365697L23.6455 2.32554C23.8101 2.49021 23.8101 2.75759 23.6455 2.92221L16.4377 10.1295C16.341 10.2261 16.2099 10.2804 16.0732 10.2804C15.9365 10.2804 15.8055 10.2261 15.7088 10.1295C15.6608 10.0817 15.6227 10.0249 15.5967 9.96229C15.5707 9.8997 15.5573 9.8326 15.5574 9.76484C15.5574 9.62843 15.6117 9.49718 15.7088 9.40015L22.1867 2.92221C22.3513 2.75759 22.3514 2.49021 22.1868 2.32554L21.6859 1.82445C21.5213 1.65978 21.254 1.65973 21.0894 1.8244L14.6217 8.29156Z" stroke="${c}" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`; },
+  line: '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" class="w-6 h-6"><line x1="8.5" y1="15.5" x2="15.5" y2="8.5" stroke="#0E0F0F" stroke-width="2" stroke-linecap="round"/><circle cx="6" cy="18" r="3" fill="#0E0F0F" stroke="#0E0F0F" stroke-width="1"/><circle cx="18" cy="6" r="3" fill="#0E0F0F" stroke="#0E0F0F" stroke-width="1"/></svg>',
+  // src/shared/layouts/project/sidebar.tsx
+  gear: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><g clip-path="url(#clip0_5827_1475)"><path d="M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.4 15C19.2669 15.3016 19.2272 15.6362 19.286 15.9606C19.3448 16.285 19.4995 16.5843 19.73 16.82L19.79 16.88C19.976 17.0657 20.1235 17.2863 20.2241 17.5291C20.3248 17.7719 20.3766 18.0322 20.3766 18.295C20.3766 18.5578 20.3248 18.8181 20.2241 19.0609C20.1235 19.3037 19.976 19.5243 19.79 19.71C19.6043 19.8959 19.3837 20.0435 19.1409 20.1441C18.8981 20.2448 18.6378 20.2966 18.375 20.2966C18.1122 20.2966 17.8519 20.2448 17.6091 20.1441C17.3663 20.0435 17.1457 19.8959 16.96 19.71L16.9 19.65C16.6643 19.4195 16.365 19.2648 16.0406 19.206C15.7162 19.1472 15.3816 19.1869 15.08 19.32C14.7842 19.4468 14.532 19.6572 14.3543 19.9255C14.1766 20.1938 14.0813 20.5082 14.08 20.83V21C14.08 21.5304 13.8693 22.0391 13.4942 22.4142C13.1191 22.7893 12.6104 23 12.08 23C11.5496 23 11.0409 22.7893 10.6658 22.4142C10.2907 22.0391 10.08 21.5304 10.08 21V20.91C10.0723 20.579 9.96512 20.258 9.77251 19.9887C9.5799 19.7194 9.31074 19.5143 9 19.4C8.69838 19.2669 8.36381 19.2272 8.03941 19.286C7.71502 19.3448 7.41568 19.4995 7.18 19.73L7.12 19.79C6.93425 19.976 6.71368 20.1235 6.47088 20.2241C6.22808 20.3248 5.96783 20.3766 5.705 20.3766C5.44217 20.3766 5.18192 20.3248 4.93912 20.2241C4.69632 20.1235 4.47575 19.976 4.29 19.79C4.10405 19.6043 3.95653 19.3837 3.85588 19.1409C3.75523 18.8981 3.70343 18.6378 3.70343 18.375C3.70343 18.1122 3.75523 17.8519 3.85588 17.6091C3.95653 17.3663 4.10405 17.1457 4.29 16.96L4.35 16.9C4.58054 16.6643 4.73519 16.365 4.794 16.0406C4.85282 15.7162 4.81312 15.3816 4.68 15.08C4.55324 14.7842 4.34276 14.532 4.07447 14.3543C3.80617 14.1766 3.49179 14.0813 3.17 14.08H3C2.46957 14.08 1.96086 13.8693 1.58579 13.4942C1.21071 13.1191 1 12.6104 1 12.08C1 11.5496 1.21071 11.0409 1.58579 10.6658C1.96086 10.2907 2.46957 10.08 3 10.08H3.09C3.42099 10.0723 3.742 9.96512 4.0113 9.77251C4.28059 9.5799 4.48572 9.31073 4.6 9C4.73312 8.69838 4.77282 8.36381 4.714 8.03941C4.65519 7.71502 4.50054 7.41568 4.27 7.18L4.21 7.12C4.02405 6.93425 3.87653 6.71368 3.77588 6.47088C3.67523 6.22808 3.62343 5.96783 3.62343 5.705C3.62343 5.44217 3.67523 5.18191 3.77588 4.93912C3.87653 4.69632 4.02405 4.47575 4.21 4.29C4.39575 4.10405 4.61632 3.95653 4.85912 3.85588C5.10192 3.75523 5.36217 3.70343 5.625 3.70343C5.88783 3.70343 6.14808 3.75523 6.39088 3.85588C6.63368 3.95653 6.85425 4.10405 7.04 4.29L7.1 4.35C7.33568 4.58054 7.63502 4.73519 7.95941 4.794C8.28381 4.85282 8.61838 4.81311 8.92 4.68H9C9.29577 4.55324 9.54802 4.34275 9.72569 4.07446C9.90337 3.80617 9.99872 3.49179 10 3.17V3C10 2.46957 10.2107 1.96086 10.5858 1.58579C10.9609 1.21071 11.4696 1 12 1C12.5304 1 13.0391 1.21071 13.4142 1.58579C13.7893 1.96086 14 2.46957 14 3V3.09C14.0013 3.41179 14.0966 3.72617 14.2743 3.99447C14.452 4.26276 14.7042 4.47324 15 4.6C15.3016 4.73311 15.6362 4.77282 15.9606 4.714C16.285 4.65519 16.5843 4.50054 16.82 4.27L16.88 4.21C17.0657 4.02405 17.2863 3.87653 17.5291 3.77588C17.7719 3.67523 18.0322 3.62343 18.295 3.62343C18.5578 3.62343 18.8181 3.67523 19.0609 3.77588C19.3037 3.87653 19.5243 4.02405 19.71 4.21C19.896 4.39575 20.0435 4.61632 20.1441 4.85912C20.2448 5.10191 20.2966 5.36217 20.2966 5.625C20.2966 5.88783 20.2448 6.14808 20.1441 6.39088C20.0435 6.63368 19.896 6.85425 19.71 7.04L19.65 7.1C19.4195 7.33568 19.2648 7.63501 19.206 7.95941C19.1472 8.28381 19.1869 8.61838 19.32 8.92V9C19.4468 9.29577 19.6572 9.54802 19.9255 9.72569C20.1938 9.90337 20.5082 9.99872 20.83 10H21C21.5304 10 22.0391 10.2107 22.4142 10.5858C22.7893 10.9609 23 11.4696 23 12C23 12.5304 22.7893 13.0391 22.4142 13.4142C22.0391 13.7893 21.5304 14 21 14H20.91C20.5882 14.0013 20.2738 14.0966 20.0055 14.2743C19.7372 14.452 19.5268 14.7042 19.4 15Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></g><defs><clipPath id="clip0_5827_1475"><rect width="24" height="24" fill="white"/></clipPath></defs></svg>',
+  tag: '<svg width="21" height="21" viewBox="0 0 21 21" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 6H6.01M19.59 12.41L12.42 19.58C12.2343 19.766 12.0137 19.9135 11.7709 20.0141C11.5281 20.1148 11.2678 20.1666 11.005 20.1666C10.7422 20.1666 10.4819 20.1148 10.2391 20.0141C9.99632 19.9135 9.77575 19.766 9.59 19.58L1 11V1H11L19.59 9.59C19.9625 9.96473 20.1716 10.4716 20.1716 11C20.1716 11.5284 19.9625 12.0353 19.59 12.41Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chip: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 1V4M15 1V4M9 20V23M15 20V23M20 9H23M20 14H23M1 9H4M1 14H4M6 4H18C19.1046 4 20 4.89543 20 6V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V6C4 4.89543 4.89543 4 6 4ZM9 9H15V15H9V9Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  bolt: '<svg width="20" height="22" viewBox="0 0 20 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M11 1L1 13H10L9 21L19 9H10L11 1Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  home: '<svg width="18" height="20" viewBox="0 0 18 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1.5 7.49984L9 1.6665L16.5 7.49984V16.6665C16.5 17.1085 16.3244 17.5325 16.0118 17.845C15.6993 18.1576 15.2754 18.3332 14.8333 18.3332H3.16667C2.72464 18.3332 2.30072 18.1576 1.98816 17.845C1.67559 17.5325 1.5 17.1085 1.5 16.6665V7.49984Z" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+/* ---------- Small shared bits ---------- */
+// Button `info` → Tooltip wrapper (div.inline-flex.items-center), hover bubble = CRA tooltip
+const tipWrap = (inner, text) => `<div class="inline-flex items-center" data-tip="${esc(text)}" data-tip-pos="top">${inner}</div>`;
+const classChip = (name, gray) => {
+  const c = stringToColor(name);
+  return gray
+    ? `<span class="relative inline-flex items-center rounded-md py-0.5 whitespace-nowrap text-sm font-medium px-2 bg-gray-200 text-gray-500 border border-gray-300">${esc(name)}</span>`
+    : `<span class="relative inline-flex items-center rounded-md py-0.5 whitespace-nowrap text-sm font-medium px-2" style="background-color:${c}35;color:${c};border:1px solid ${c}70">${esc(name)}</span>`;
+};
+const PILL_SA = '<span class="rounded-full bg-[#F4F2ED] px-3 py-1 text-[12px] font-semibold text-[#3C3C3C]">3 search areas</span>';
+const PILL_BYPASSED = '<span class="rounded-full bg-gray-200 px-3 py-1 text-[12px] font-semibold text-gray-600">Bypassed</span>';
+const PILL_BYPASSED_SM = '<span class="rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-600">Bypassed</span>';
+const MARK_BAR = '<span class="pointer-events-none absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-gray-400 ring-1 ring-white"></span>';
+const MARK_GRID = '<span class="pointer-events-none absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-gray-500 ring-2 ring-white"></span>';
+const md = (label, color, attrs, disabled) => {
+  const col = disabled ? 'px-3 bg-gray-200 text-gray-500 hover:bg-gray-300 cursor-not-allowed' : color === 'danger' ? 'px-3 bg-red-500 text-white hover:bg-red-400' : 'px-4 duration-100 bg-green-500 text-white hover:bg-green-400';
+  return `<button type="button" class="font-semibold shadow-xs h-fit cursor-pointer border border-transparent text-sm py-1.5 rounded-md ${col} disabled:cursor-not-allowed disabled:border-transparent disabled:bg-gray-300 disabled:text-gray-500" ${disabled ? 'disabled' : ''} ${attrs}>${label}</button>`;
+};
+
+/* SelectInput.tsx trigger; options open in a fixed list (portal) */
+let DD = {};
+function selectBtn(key, options, value, { placeholder = 'Select', cls = '', disabled = false } = {}) {
+  DD[key] = { options, value };
+  const item = options.find((o) => o.id === value);
+  return `<div class="relative w-full"><button type="button" class="relative w-full min-w-[95px] cursor-default rounded-md bg-white py-2 pl-3 pr-10 text-left border border-gray-300 focus:outline-none focus:ring-1 focus:ring-f-primary focus:border-f-primary text-sm ${disabled ? 'bg-gray-100 cursor-not-allowed text-gray-400' : 'text-gray-900'} ${cls}" data-act="dd" data-dd="${esc(key)}" ${disabled ? 'disabled' : ''}>
+      <span class="block truncate ${item ? '' : 'text-gray-500'}">${esc(item ? item.name : placeholder)}</span>
+      <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2">${I.arrows}</span>
+    </button></div>`;
+}
+function closeDD() { document.querySelectorAll('[data-dd-list]').forEach((e) => e.remove()); S.ddKey = null; }
+function openDD(key, btn) {
+  closeDD();
+  const cfg = DD[key];
+  if (!cfg) return;
+  const r = btn.getBoundingClientRect();
+  const ul = document.createElement('ul');
+  ul.setAttribute('data-dd-list', key);
+  ul.className = 'fixed z-[99999] max-h-60 overflow-auto rounded-md bg-white py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none sm:text-sm';
+  const below = innerHeight - r.bottom;
+  const up = below < 240 && r.top > below;
+  ul.style.cssText = `${up ? `bottom:${innerHeight - r.top}px;margin-bottom:4px` : `top:${r.bottom}px;margin-top:4px`};left:${r.left}px;width:${r.width}px`;
+  ul.innerHTML = cfg.options.length ? cfg.options.map((o) => {
+    const sel = o.id === cfg.value;
+    return `<li data-dd-opt="${esc(o.id)}" class="relative cursor-default select-none py-2 pl-10 pr-4 ${sel ? 'bg-f-primary text-white' : 'text-gray-900 hover:bg-f-primary hover:text-white'}"><span class="block truncate ${sel ? 'font-semibold' : 'font-normal'}">${esc(o.name)}</span>${sel ? `<span class="absolute inset-y-0 left-0 flex items-center pl-3 text-white">${I.tick}</span>` : ''}</li>`;
+  }).join('') : '<li class="relative cursor-default select-none py-2 pl-3 pr-9 text-gray-500 italic">No options</li>';
+  document.body.appendChild(ul);
+  S.ddKey = key;
+}
+
+/* react-hot-toast look (main.tsx: top-center, maxWidth 700px, duration 4000) */
+let toastTimer = null;
+function toast(kind, text, persist) {
+  document.querySelectorAll('[data-toast]').forEach((e) => e.remove());
+  clearTimeout(toastTimer);
+  const wrap = document.createElement('div');
+  wrap.setAttribute('data-toast', '');
+  wrap.style.cssText = 'position:fixed;z-index:9999;inset:16px;pointer-events:none';
+  const icon = kind === 'error'
+    ? '<div style="width:20px;height:20px;border-radius:10px;background:#ff4b4b;position:relative;transform:rotate(45deg);flex-shrink:0"><div style="position:absolute;border-radius:3px;background:#fff;bottom:9px;left:4px;height:2px;width:12px"></div><div style="position:absolute;border-radius:3px;background:#fff;bottom:9px;left:4px;height:2px;width:12px;transform:rotate(90deg)"></div></div>'
+    : '<div style="width:20px;height:20px;border-radius:10px;background:#61d345;position:relative;transform:rotate(45deg);flex-shrink:0"><div style="position:absolute;box-sizing:border-box;border-right:2px solid #fff;border-bottom:2px solid #fff;bottom:6px;left:6px;height:10px;width:6px"></div></div>';
+  wrap.innerHTML = `<div style="position:absolute;left:0;right:0;top:0;display:flex;justify-content:center">
+    <div style="display:flex;align-items:center;background:#fff;color:#363636;line-height:1.3;box-shadow:0 3px 10px rgba(0,0,0,.1),0 3px 3px rgba(0,0,0,.05);max-width:700px;pointer-events:auto;padding:8px 10px;border-radius:8px;transition:opacity .3s">
+      <div style="position:relative;display:flex;justify-content:center;align-items:center;min-width:20px;min-height:20px">${icon}</div>
+      <div role="status" aria-live="polite" style="display:flex;justify-content:center;margin:4px 10px;color:inherit;flex:1 1 auto;white-space:pre-line">${esc(text)}</div>
+    </div></div>`;
+  document.body.appendChild(wrap);
+  if (!persist) toastTimer = setTimeout(() => { wrap.firstElementChild.firstElementChild.style.opacity = '0'; setTimeout(() => wrap.remove(), 300); }, 4000);
+}
+
+/* Tooltip pinned open for a screenshot state (same bubble as Tooltip.tsx / CRA.showTip) */
+let PINS = [];
+let PIN_EL = null;
+const clearPins = () => { PINS.forEach((p) => p.remove()); PINS = []; PIN_EL = null; };
+function pinTip(el) {
+  const r = el.getBoundingClientRect();
+  const tip = document.createElement('div');
+  tip.setAttribute('role', 'tooltip');
+  tip.className = 'pointer-events-none w-max break-words whitespace-normal rounded border border-gray-300 bg-gray-100 px-2 py-1 text-xs text-gray-600 shadow-sm';
+  tip.style.cssText = 'position:fixed;top:0;left:0;max-width:300px;z-index:99999;visibility:hidden';
+  tip.textContent = el.getAttribute('data-tip');
+  document.body.appendChild(tip);
+  const t = tip.getBoundingClientRect();
+  const vw = innerWidth, vh = innerHeight, P = 8, G = 8;
+  const pos = el.getAttribute('data-tip-pos') || 'top';
+  let top, left;
+  if (pos === 'left' || pos === 'right') {
+    let right = pos === 'right';
+    if (right && r.right + G + t.width > vw - P) right = false;
+    else if (!right && r.left - G - t.width < P) right = true;
+    top = Math.min(Math.max(r.top + r.height / 2 - t.height / 2, P), Math.max(vh - P - t.height, P));
+    left = right ? r.right + G : r.left - G - t.width;
+  } else {
+    let bottom = pos === 'bottom';
+    if (bottom && r.bottom + G + t.height > vh - P) bottom = false;
+    else if (!bottom && r.top - G - t.height < P) bottom = true;
+    left = Math.min(Math.max(r.left + r.width / 2 - t.width / 2, P), Math.max(vw - P - t.width, P));
+    top = bottom ? r.bottom + G : r.top - G - t.height;
+  }
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+  tip.style.visibility = 'visible';
+  PINS.push(tip);
+  PIN_EL = el;
+}
+window.addEventListener('resize', () => {
+  if (!PIN_EL) return;
+  const el = PIN_EL;
+  PINS.forEach((p) => p.remove()); PINS = [];
+  if (document.body.contains(el)) pinTip(el);
+});
+
+/* ---------- Canvas (inline SVG stands in for the Konva stage) ---------- */
+const IMG_W = 2048, IMG_H = 1440;
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function trueSeg(i) {        // what each paratha really looks like
+  const b = baseDrawn(i);
+  if (b.masks.length) return [0, 1, 2].map((k) => (b.masks.find((m) => m.slot === k) || { cls: 'Paratha_OK' }).cls);
+  const r = rng(i * 131 + 7);
+  return [0, 1, 2].map(() => { const x = r(); return x < 0.7 ? 'Paratha_OK' : x < 0.85 ? 'Paratha_Undercooked' : 'Paratha_Overcooked'; });
+}
+const POSES = {};
+function pose(i) {
+  if (POSES[i]) return POSES[i];
+  if (i >= 78) return (POSES[i] = []);
+  const shapes = baseDrawn(i).ic;
+  const done = trueSeg(i);
+  const ov = OVERLAP_IMG(i);
+  const base = ov ? [[800, 560], [1075, 470], [1015, 1050]] : [[790, 505], [1265, 545], [1020, 1025]];
+  const r = rng(i * 7919 + 13);
+  return (POSES[i] = shapes.map((shape, k) => {
+    const jx = (r() - 0.5) * 40, jy = (r() - 0.5) * 40, jr = (r() - 0.5) * 14;
+    const still = ov && k < 2;
+    return { k, shape, cx: base[k][0] + (still ? 0 : jx), cy: base[k][1] + (still ? 0 : jy), rot: shape === 'circle' ? 0 : jr, done: done[k] };
+  }));
+}
+const triPts = (p) => [-90, 30, 150].map((a) => { const t = ((a + p.rot) * Math.PI) / 180; return [p.cx + 205 * Math.cos(t), p.cy + 205 * Math.sin(t)]; });
+function bboxOf(p) {
+  if (p.shape === 'circle') return [p.cx - 175, p.cy - 175, p.cx + 175, p.cy + 175];
+  if (p.shape === 'square') {
+    const t = (p.rot * Math.PI) / 180, f = Math.abs(Math.cos(t)) + Math.abs(Math.sin(t));
+    const h = (165 - 58) * f + 58;
+    return [p.cx - h, p.cy - h, p.cx + h, p.cy + h];
+  }
+  const pts = triPts(p), xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+  return [Math.min(...xs) - 28, Math.min(...ys) - 28, Math.max(...xs) + 28, Math.max(...ys) + 28];
+}
+const grow = (b, m) => [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
+function overlapBox(P) {
+  if (P.length < 2) return null;
+  const a = bboxOf(P[0]), b = bboxOf(P[1]);
+  const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+  const x2 = Math.max(Math.min(a[2], b[2]), x1 + 40), y2 = Math.max(Math.min(a[3], b[3]), y1 + 40);
+  return [x1 - 10, y1 - 10, x2 + 10, y2 + 10];
+}
+const f1 = (v) => v.toFixed(1);
+function parathaShape(p, fill, extra = '') {
+  if (p.shape === 'circle') return `<circle cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="175" fill="${fill}" ${extra}/>`;
+  if (p.shape === 'square') return `<rect x="${f1(p.cx - 165)}" y="${f1(p.cy - 165)}" width="330" height="330" rx="58" transform="rotate(${f1(p.rot)} ${f1(p.cx)} ${f1(p.cy)})" fill="${fill}" ${extra}/>`;
+  return `<polygon points="${triPts(p).map((q) => `${f1(q[0])},${f1(q[1])}`).join(' ')}" fill="${fill}" stroke="${fill}" stroke-width="56" stroke-linejoin="round" ${extra}/>`;
+}
+const LOOK = { Paratha_OK: ['pg-ok', '#7a3f12'], Paratha_Undercooked: ['pg-un', '#c49b5e'], Paratha_Overcooked: ['pg-ov', '#2a1204'] };
+function parathaSVG(i, p) {
+  const look = LOOK[p.done];
+  const r = rng(i * 977 + p.k * 131 + 3);
+  let spots = '';
+  for (let n = 0; n < 20; n++) {
+    const a = r() * Math.PI * 2, rad = Math.sqrt(r()) * 130;
+    const x = p.cx + Math.cos(a) * rad, y = p.cy + Math.sin(a) * rad;
+    spots += `<ellipse cx="${f1(x)}" cy="${f1(y)}" rx="${f1(6 + r() * 15)}" ry="${f1(4 + r() * 9)}" transform="rotate(${Math.round(r() * 180)} ${f1(x)} ${f1(y)})" fill="${look[1]}" opacity="${(0.25 + r() * 0.45).toFixed(2)}"/>`;
+  }
+  const rings = [58, 98, 138].map((rr) => `<circle cx="${f1(p.cx)}" cy="${f1(p.cy)}" r="${rr}" fill="none" stroke="${look[1]}" stroke-opacity=".14" stroke-width="5"/>`).join('');
+  return `<g transform="translate(10 16)" opacity=".6" filter="url(#psh)">${parathaShape(p, '#000')}</g>${parathaShape(p, `url(#${look[0]})`)}<g clip-path="url(#pc-${p.k})">${spots}${rings}</g>`;
+}
+function canvasSVG(cw) {
+  const U = IMG_W / cw;                     // image units per screen pixel
+  const sw = 3 * U;                         // STROKE_PX = 3
+  const i = S.img, d = drawnOf(i), P = pose(i);
+  const om = S.open;
+  const blur = (om === 'IC_3' || om === 'SEG_1') && P.length > 0;
+  const showMasks = !om || om === 'SEG_1';
+  const lbl = (x, y, text, color) => {       // ScreenLabel: bold 21px Arial, black 1px shadow, inset fontPx/7
+    const fz = 21 * U, p = 3 * U, o = 1.05 * U;
+    return `<text x="${f1(x + p + o)}" y="${f1(y + p + o)}" font-size="${f1(fz)}" fill="#000" dominant-baseline="text-before-edge">${esc(text)}</text><text x="${f1(x + p)}" y="${f1(y + p)}" font-size="${f1(fz)}" fill="${color}" dominant-baseline="text-before-edge">${esc(text)}</text>`;
+  };
+  const rect = (b, color, hl) => `<rect x="${f1(b[0])}" y="${f1(b[1])}" width="${f1(b[2] - b[0])}" height="${f1(b[3] - b[1])}" fill="${hl ? color + '33' : 'none'}" stroke="${color}" stroke-width="${f1((hl ? 2 : 1) * sw)}"/>`;
+  const sas = P.map((p) => (d.boxes.some((b) => b.slot === p.k && b.cls === 'Paratha') ? grow(bboxOf(p), 62) : null));
+  const defs = `<radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#3a3a3a"/><stop offset="1" stop-color="#151515"/></radialGradient>
+    <radialGradient id="rim" cx="50%" cy="50%" r="50%"><stop offset=".9" stop-color="#262626"/><stop offset="1" stop-color="#4a4a4a"/></radialGradient>
+    <radialGradient id="pan" cx="42%" cy="38%" r="70%"><stop offset="0" stop-color="#272727"/><stop offset=".6" stop-color="#141414"/><stop offset="1" stop-color="#0a0a0a"/></radialGradient>
+    <radialGradient id="pg-ok" cx="45%" cy="40%" r="65%"><stop offset="0" stop-color="#ebb56c"/><stop offset=".7" stop-color="#cf8e43"/><stop offset="1" stop-color="#a5672a"/></radialGradient>
+    <radialGradient id="pg-un" cx="45%" cy="40%" r="65%"><stop offset="0" stop-color="#f5e4b6"/><stop offset=".7" stop-color="#e7cd94"/><stop offset="1" stop-color="#d0ae70"/></radialGradient>
+    <radialGradient id="pg-ov" cx="45%" cy="40%" r="65%"><stop offset="0" stop-color="#9a5823"/><stop offset=".7" stop-color="#743e16"/><stop offset="1" stop-color="#50270b"/></radialGradient>
+    <filter id="psh" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="10"/></filter>
+    ${P.map((p) => `<clipPath id="pc-${p.k}">${parathaShape(p, '#000')}</clipPath>`).join('')}
+    <clipPath id="imgclip"><rect x="0" y="0" width="${IMG_W}" height="${IMG_H}"/></clipPath>`;
+  const scene = `<rect x="-80" y="-80" width="${IMG_W + 160}" height="${IMG_H + 160}" fill="url(#bg)"/>
+    <rect x="1640" y="684" width="470" height="76" rx="34" fill="#2a2a2a"/><rect x="1668" y="696" width="420" height="52" rx="26" fill="#1b1b1b"/>
+    <circle cx="1024" cy="720" r="704" fill="#363636"/><circle cx="1024" cy="720" r="690" fill="url(#rim)"/><circle cx="1024" cy="720" r="664" fill="url(#pan)"/>
+    <path d="M 470 420 A 600 600 0 0 1 1180 128" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="26" stroke-linecap="round"/>
+    ${P.map((p) => parathaSVG(i, p)).join('')}`;
+  let image;
+  if (blur) {
+    // BlurCropRenderer: blurred outside the selected module's input areas, sharp inside
+    const clear = sas.filter(Boolean).map((b) => `<rect x="${f1(b[0])}" y="${f1(b[1])}" width="${f1(b[2] - b[0])}" height="${f1(b[3] - b[1])}"/>`).join('');
+    image = `<defs><g id="scene">${scene}</g><clipPath id="clear">${clear}</clipPath><filter id="blr" filterUnits="userSpaceOnUse" x="-80" y="-80" width="${IMG_W + 160}" height="${IMG_H + 160}"><feGaussianBlur stdDeviation="16"/></filter></defs>
+      <g clip-path="url(#imgclip)"><use href="#scene" filter="url(#blr)"/></g><use href="#scene" clip-path="url(#clear)"/>`;
+  } else {
+    image = `<g clip-path="url(#imgclip)">${scene}</g>`;
+  }
+  const masks = showMasks ? d.masks.map((mk) => {
+    const p = P[mk.slot];
+    if (!p) return '';
+    const c = CLASS_COLOR[mk.cls];
+    return `<g opacity="${S.hl === mk.id ? 0.9 : 0.4}">${parathaShape(p, c)}</g>${lbl(p.cx - 10.5 * U, p.cy - 10.5 * U, mk.cls, c)}`;
+  }).join('') : '';
+  const frame = `<rect x="0" y="0" width="${IMG_W}" height="${IMG_H}" fill="none" stroke="${FRAME_COLOR}" stroke-width="${f1(sw)}"/>`;
+  const saSvg = sas.map((b, k) => (b ? rect(b, SA_COLORS[k], S.hl === 'sa' + k) + lbl(b[0], b[1], d.ic[k] ? `${SA_NAMES[k]} / ${d.ic[k]}` : SA_NAMES[k], SA_COLORS[k]) : '')).join('');
+  const boxes = d.boxes.map((b, n) => {
+    const bb = b.slot === 'ov' ? overlapBox(P) : P[b.slot] ? grow(bboxOf(P[b.slot]), 12) : null;
+    if (!bb) return '';
+    const c = CLASS_COLOR[b.cls];
+    return rect(bb, c, S.hl === b.id) + lbl(bb[0], bb[1], `${n + 1}. ${b.cls}`, c);
+  }).join('');
+  return `<svg class="ann-svg" xmlns="http://www.w3.org/2000/svg" width="${cw}" height="${f1((cw * IMG_H) / IMG_W)}" viewBox="0 0 ${IMG_W} ${IMG_H}" style="flex-shrink:0;overflow:visible">
+    <defs>${defs}</defs>${image}${masks}${frame}${saSvg}${boxes}</svg>`;
+}
+
+/* ---------- Rail (src/shared/layouts/project/sidebar.tsx) ---------- */
+function railHTML() {
+  const items = [
+    { name: 'Recipe Management', icon: I.gear },
+    { name: 'Datasets & Annotations', icon: I.tag, active: true, act: 'rail-datasets' },
+    { name: 'AI Models', icon: I.chip },
+    { name: 'Instances', icon: I.bolt },
+  ];
+  return `<div class="fixed left-0 top-0 flex h-screen w-[80px] flex-col items-center border-r border-r-gray-300 bg-[#1e1c1c] px-2 py-6 shadow-md transition-all duration-300" style="z-index:9999">
+    <a class="mb-10 mt-3 flex cursor-pointer items-center justify-center overflow-hidden transition-all duration-300"><span class="cra-logo-wrap" style="display:block;width:58px">${CRA_ASSETS.logo}</span></a>
+    <ul class="mt-8 flex w-full flex-col gap-2">${items.map((t) => `
+      <li class="group relative transition-all duration-300">
+        <a class="${t.active ? 'active bg-white/20 text-white' : 'text-white hover:bg-white/20 hover:text-white'} flex w-full cursor-pointer items-center justify-center rounded-md py-2 duration-300 overflow-hidden" ${t.act ? `data-act="${t.act}"` : ''}><div class="flex items-center justify-center">${t.icon}</div></a>
+        <div role="tooltip" class="absolute left-full top-1/2 -translate-y-1/2 ml-3 z-50 px-2.5 py-1.5 text-xs font-semibold text-white bg-f-primary rounded shadow-[0_4px_12px_rgba(0,0,0,0.3)] opacity-0 -translate-x-1 group-hover:translate-x-0 group-hover:opacity-100 group-focus-within:translate-x-0 group-focus-within:opacity-100 transition-all duration-300 pointer-events-none w-max max-w-[200px] break-words whitespace-normal before:content-[''] before:absolute before:top-1/2 before:-translate-y-1/2 before:-left-1 before:border-r-[#1e293b] before:border-r-4 before:border-y-transparent before:border-y-4 before:border-l-0">${esc(t.name)}</div>
+      </li>`).join('')}</ul>
+    <div class="flex w-full grow flex-col justify-end gap-2"><a class="flex w-full cursor-pointer items-center justify-center rounded-md py-2 text-white duration-300 hover:bg-white/20 transition-all overflow-hidden">${I.home}</a></div>
+  </div>`;
+}
+
+/* ---------- Module cards (moduleItemNew.tsx) ---------- */
+const moduleEnabled = (mod) => !mod.parentClass || drawnOf(S.img).boxes.some((b) => b.cls === mod.parentClass);
+const moduleNA = (mod) => AFTER && !!mod.parentClass && marksOf(S.img).absent.includes(mod.parentClass);
+function moduleCard(mod) {
+  const i = S.img, m = marksOf(i);
+  const enabled = moduleEnabled(mod), na = moduleNA(mod), usable = enabled && !na;
+  const open = usable && S.open === mod.name;
+  const hi = AFTER && S.highlight.includes(mod.name);
+  const bypassed = AFTER && m.bypass.includes(mod.name);
+  const isIC = mod.kind === 'IC';
+  const pills = [];
+  if (isIC) pills.push(PILL_SA);
+  if (bypassed) pills.push(PILL_BYPASSED);
+  if (na) pills.push(`<span class="rounded border border-red-300 bg-red-100 px-2 py-0.5 text-[12px] font-bold text-red-600 shadow-sm" data-tip="${esc(NA_TIP)}" data-pin="na:${mod.name}">Not applicable</span>`);
+  const nameCls = na ? 'text-gray-500 opacity-40' : hi ? 'text-red-500' : '';
+  const chevron = `<div class="${na ? 'opacity-30' : ''}" data-tip="${open ? 'Collapse this module.' : 'Expand this module.'}" data-tip-pos="left">${I.chevronsDown(open)}</div>`;
+  const bypassCtl = AFTER && !na
+    ? `<div class="flex items-center gap-2 text-sm font-medium text-gray-700" data-stop data-bypass="${mod.name}"><span>Bypass</span>${CRA.toggle(bypassed, !enabled, `role="switch" aria-checked="${bypassed}" aria-label="Bypass" data-act="${enabled ? 'bypass' : ''}" data-mod="${mod.name}"`)}${CRA.infoTip(BYPASS_TIP, { pos: 'right' })}</div>`
+    : '';
+  const head = `<div class="flex w-full items-center justify-between px-6 py-4" data-act="mod-toggle" data-mod="${mod.name}">
+      <div class="flex items-center gap-3 text-[18px] font-semibold${AFTER ? ' flex-wrap gap-y-1' : ''}"><span class="${nameCls}">${COUNT[mod.name]} ${mod.name}</span>${pills.join('')}</div>
+      ${AFTER ? `<div class="flex shrink-0 items-center gap-3">${bypassCtl}${chevron}</div>` : chevron}
+    </div>`;
+  const body = open ? (isIC ? icBody(mod) : labelBody(mod, bypassed)) : '';
+  return `<div class="min-w-[400px] rounded-[8px] border-[1px] ${hi ? 'border-red-500 ring-1 ring-red-500' : 'border-[#292C2E]'} transition-all ${usable ? 'cursor-pointer' : 'cursor-not-allowed bg-gray-100 opacity-60'}">${head}${body}</div>`;
+}
+function chipLi(mod, cls, gray, m) {
+  const sel = S.sel && S.sel.mod === mod.name && S.sel.cls === cls;
+  const ring = sel ? 'inset-shadow-gray shadow-lg shadow-gray-600/80 ring-[2px] ring-gray-500' : '';
+  const attrs = `data-act="chip" data-mod="${mod.name}" data-cls="${cls}"`;
+  if (!(AFTER && folderHas(cls) && mod.canBeAbsent.includes(cls))) return `<li class="rounded-md cursor-pointer ${ring}" ${attrs}>${classChip(cls, gray)}</li>`;
+  const drawn = isDrawn(S.img, cls), checked = m.absent.includes(cls);
+  return `<li class="flex items-center gap-1.5">
+      <span class="rounded-md cursor-pointer ${ring}" ${attrs}>${classChip(cls, gray)}</span>
+      <span class="inline-flex select-none items-center gap-1 text-xs ${drawn ? 'cursor-not-allowed text-gray-400' : 'cursor-pointer text-gray-700'}" role="checkbox" aria-checked="${checked}" aria-disabled="${drawn}" data-act="${drawn ? '' : 'absent'}" data-cls="${cls}" data-tip="${esc(drawn ? ABSENT_OFF_TIP : absentTip(cls))}" data-tip-pos="right" data-pin="absent:${cls}">
+        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-f-light-gray ${checked ? 'bg-f-primary' : drawn ? 'bg-gray-100' : 'bg-white shadow-sm shadow-f-dark-gray'}">${checked ? `<span class="text-white">${CRA.icon.check(8)}</span>` : ''}</span>Absent
+      </span>
+    </li>`;
+}
+function labelBody(mod, bypassed) {
+  const i = S.img, m = marksOf(i);
+  const restable = mod.canBeAbsent.filter((c) => folderHas(c) && !isDrawn(i, c) && !m.absent.includes(c));
+  const rest = AFTER ? `<div class="flex items-center gap-1"><button type="button" class="text-sm font-medium text-f-primary disabled:cursor-not-allowed disabled:opacity-40" data-act="rest" data-mod="${mod.name}" ${restable.length ? '' : 'disabled'}>Mark rest absent</button>${CRA.infoTip(REST_TIP)}</div>` : '';
+  const confirm = S.sel && S.sel.mod === mod.name
+    ? `<div class="mt-[10px] flex justify-center gap-2">${tipWrap('<button type="button" class="font-semibold h-fit cursor-pointer border text-sm px-3 py-1 rounded-md bg-transparent hover:opacity-70 border-f-primary text-f-primary" data-act="sel-cancel">Cancel</button>', 'Discard the shape you just drew without saving it.')}${tipWrap('<button type="button" disabled class="font-semibold h-fit border border-transparent text-sm px-3 py-1 rounded-md bg-gray-300 text-gray-500 cursor-not-allowed">Confirm</button>', 'Save the drawn shape as an annotation for the selected class.')}</div>`
+    : '';
+  return `<div class="px-6 pb-4"><div class="flex flex-col gap-2">
+      <div class="text-[14px]">Click the classes below to label them</div>
+      <div class=""><ul class="flex flex-wrap gap-4">${mod.classes.map((c) => chipLi(mod, c, bypassed, m)).join('')}</ul></div>
+      ${rest}${confirm}${labelsList(mod)}
+    </div></div>`;
+}
+function labelsList(mod) {          // ConfigurationLabels.tsx
+  const d = drawnOf(S.img);
+  const shapes = mod.kind === 'ODC' ? d.boxes : d.masks;
+  if (!shapes.length) return '<div class="rounded-md my-2 py-5"><div><div style="color:#888;font-style:italic;margin-top:8px">No templates annotated yet</div></div></div>';
+  const opts = mod.classes.map((c) => ({ id: c, name: c }));
+  return `<div class="rounded-md my-2 py-5">
+      <div class="mb-4 break-all pl-2"><div class="break-all">Current class labels for the image</div></div>
+      <div class="flex flex-col overflow-y-auto">${shapes.map((s, n) => `
+        <div class="w-full"><div class="flex cursor-pointer items-center gap-2 rounded-md border border-gray-300 px-4 py-1.5 duration-100 bg-white hover:bg-gray-100">
+          <span>${n + 1}.</span>
+          <div class="flex grow items-center justify-between gap-2">
+            <div class="flex w-full max-w-sm gap-2">${selectBtn(`lbl:${mod.name}:${s.id}`, opts, s.cls)}</div>
+            <div class="flex gap-2">
+              <span class="inline-flex" data-tip="View">${I.eye(18, 'mr-2 cursor-pointer', `data-act="view" data-shape="${s.id}"`)}</span>
+              <span class="inline-flex" data-tip="Edit">${I.edit(18, 'mr-2 cursor-pointer')}</span>
+              <span class="inline-flex" data-tip="Delete">${I.trash(16, 'mr-2 cursor-pointer', `data-act="del" data-mod="${mod.name}" data-shape="${s.id}"`)}</span>
+            </div>
+          </div>
+        </div></div>`).join('')}</div>
+    </div>`;
+}
+function icBody(mod) {
+  const d = drawnOf(S.img);
+  const opts = mod.classes.map((c) => ({ id: c, name: c }));
+  const th = (label, info, last) => `<th scope="col" class="group sticky top-0 z-10 px-2 py-2 pt-4 pb-4 text-center text-base font-medium text-white"><span class="inline-flex items-center justify-center gap-1 whitespace-nowrap">${label}${CRA.infoTip(info, { cls: 'text-white' })}</span>${last ? '' : '<div class="absolute top-2.5 right-0 bottom-2.5 w-0.5 cursor-col-resize rounded-2xl bg-white group-last:hidden"></div>'}</th>`;
+  const rows = SA_NAMES.map((name, k) => {
+    const onImage = d.boxes.some((b) => b.slot === k && b.cls === 'Paratha');
+    return `<tr class=" ">
+      <td class="px-2 py-2 text-black overflow-visible "><div class="flex h-full w-full items-center justify-center text-center">${name}</div></td>
+      <td class="px-2 py-2 text-black overflow-visible "><div class="flex h-full w-full items-center justify-center text-center"><div class="flex items-center gap-3">
+        <div class="w-[170px]">${selectBtn('ic:' + k, opts, d.ic[k] || '', { placeholder: 'Select a class' })}</div>
+        <span title="${onImage ? 'View this search area' : 'This search area is not on this image'}">${I.eye(16, `shrink-0 text-gray-600 ${onImage ? 'cursor-pointer hover:text-gray-900' : 'cursor-default opacity-50'}`, onImage ? `data-act="sa-view" data-k="${k}"` : '')}</span>
+      </div></div></td></tr>`;
+  }).join('');
+  return `<div class="px-6 pb-4"><div class="flex flex-col gap-3">
+      <div class="text-[14px]">Select the correct classification for each search area</div>
+      <div class="flex items-center gap-3 rounded-[8px] bg-[#F4F2ED] px-3 py-3">
+        <span class="shrink-0 text-[13px] text-[#333]">Set all search areas to</span>
+        <div class="w-[170px]">${selectBtn('icbulk', opts, S.bulk, { placeholder: 'Select a class' })}</div>
+      </div>
+      <div><div class="flow-root h-full w-full overflow-x-auto" data-fullwidth-table><div class="w-max min-w-full">
+        <table class="min-w-full max-h-full divide-y divide-gray-300">
+          <colgroup>${(TABLE_W || [0, 0]).map((w) => `<col style="width:${w ? w + 'px' : 'auto'}">`).join('')}</colgroup>
+          <thead class="sticky top-0 z-10"><tr class="bg-f-primary relative">${th('Search area', "The search area this row's classification applies to.")}${th('IC class', 'The image-classification class assigned to this search area.', true)}</tr></thead>
+          <tbody class="max-h-full min-h-[800px] divide-y divide-gray-200 overflow-y-auto bg-white">${rows}</tbody>
+        </table>
+      </div></div></div>
+    </div></div>`;
+}
+
+/* ---------- Pagination.tsx ---------- */
+function gridList() {
+  const all = Array.from({ length: TOTAL }, (_, k) => k + 1);
+  if (!AFTER || S.grid.filter === 'all') return all;
+  return all.filter((n) => marksOf(n).bypass.includes(S.grid.filter));
+}
+const gridPages = () => Math.max(1, Math.ceil(gridList().length / 30));
+const pageOf = (n) => { const idx = gridList().indexOf(n); return idx < 0 ? 0 : Math.floor(idx / 30); };
+function paginationHTML() {
+  const cur = S.img - 1;
+  const i0 = Math.min(Math.max(cur - 3, 0), TOTAL - 6);
+  const nums = Array.from({ length: 6 }, (_, k) => i0 + k + 1).map((n) => {
+    const green = S.saved.has(n) && Math.abs(n - S.img) <= 6 ? 'bg-green-500' : 'undefined';
+    const bp = AFTER ? marksOf(n).bypass : [];
+    return `<li class="${green} ${AFTER ? 'relative ' : ''}h-[1.5rem] w-[1.5rem] border-r-[50%] text-center rounded-full hover:bg-gray-200 ${n === S.img ? 'cursor-pointer font-bold' : 'cursor-pointer text-gray-600'}" data-act="pg-num" data-n="${n}" ${bp.length ? `data-tip="${esc('Bypassed: ' + bp.join(', '))}"` : ''}>${n}${bp.length ? MARK_BAR : ''}</li>`;
+  }).join('');
+  return `<div class="flex w-full content-center justify-center gap-4">
+      <nav class="mb-6 flex items-center"><ul class="mx-auto flex gap-1 rounded-full border border-gray-300 px-2 py-1.5">
+        <li class="cursor-pointer" data-tip="Jump back 5 images." data-act="pg-back5">${I.chevronsLeft()}</li>
+        <li class="cursor-pointer" data-tip="Go to the previous image." data-act="pg-prev">${I.chevronLeft()}</li>
+        ${nums}
+        <li class="cursor-pointer" data-tip="Go to the next image." data-act="pg-next">${I.chevronRight()}</li>
+        <li class="cursor-pointer" data-tip="Jump forward 5 images." data-act="pg-fwd5">${I.chevronsRight()}</li>
+      </ul></nav>
+      <div class="relative" data-grid>
+        <div data-tip="Jump to a specific image by number."><button class="flex items-center gap-2 rounded border border-gray-300 bg-white px-3 py-1 text-sm hover:bg-gray-50" data-act="grid-toggle">${S.img}${I.chevronDown(16, `transform ${S.grid.open ? 'rotate-180' : ''} transition-transform`)}</button></div>
+        ${S.grid.open ? gridHTML() : ''}
+        <p class="mt-1 text-xs text-green-500">Range: 1 to ${TOTAL}</p>
+      </div>
+    </div>`;
+}
+function gridHTML() {
+  const list = gridList();
+  const pages = gridPages();
+  const page = Math.min(S.grid.page, pages - 1);
+  const cells = list.slice(page * 30, page * 30 + 30).map((n) => {
+    const isSel = n === S.img, bg = 'bg-green-500';           // all 80 images are annotated
+    const bp = AFTER ? marksOf(n).bypass : [];
+    return `<div class="relative cursor-pointer rounded-full h-8 w-8 flex items-center justify-center text-sm hover:ring-2 hover:ring-blue-300 transition-all ${isSel ? 'bg-blue-100 font-semibold ring-2 ring-blue-500' : bg} text-white" data-act="grid-cell" data-n="${n}" ${bp.length ? `data-tip="${esc('Bypassed: ' + bp.join(', '))}"` : ''}>${n}${bp.length ? MARK_GRID : ''}</div>`;
+  }).join('');
+  const maxVisible = 5;
+  let start = Math.max(0, page - Math.floor(maxVisible / 2));
+  const end = Math.min(pages - 1, start + maxVisible - 1);
+  if (end - start + 1 < maxVisible && pages >= maxVisible) start = Math.max(0, end - maxVisible + 1);
+  let pageBtns = '';
+  for (let p = start; p <= end; p++) pageBtns += `<button class="h-8 w-8 rounded-full text-sm cursor-pointer ${p === page ? 'bg-blue-500 text-white font-semibold' : 'hover:bg-gray-200 text-gray-600'}" data-act="gp-page" data-p="${p}">${p + 1}</button>`;
+  const navBtn = (act, tip, icon, dis) => `<div data-tip="${tip}"><button class="cursor-pointer rounded p-1 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50" data-act="${act}" ${dis ? 'disabled' : ''}>${icon}</button></div>`;
+  const input = `<input type="text" value="${esc(S.grid.search)}" placeholder="Enter Image number" class="w-full rounded border border-gray-300 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none" data-grid-search>`;
+  const search = AFTER
+    ? `<div class="flex items-center gap-2">${input}<select class="shrink-0 rounded border border-gray-300 bg-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none" aria-label="Filter images" data-grid-filter>${FILTERS.map(([v, l]) => `<option value="${v}" ${S.grid.filter === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`
+    : input;
+  return `<div class="absolute bottom-full right-0 z-50 mb-1 w-80 rounded border border-gray-300 bg-white shadow-lg">
+      <div class="border-b border-gray-200 p-3">${search}</div>
+      <div class="p-3"><div class="grid grid-cols-5 gap-2">${cells}</div></div>
+      <div class="border-t border-gray-200 p-3"><div class="flex items-center justify-center gap-1">
+        ${navBtn('gp-first', 'Go to the first page of thumbnails.', I.chevronsLeft(16), page === 0)}
+        ${navBtn('gp-prev', 'Go to the previous page of thumbnails.', I.chevronLeft(16), page === 0)}
+        ${pageBtns}
+        ${navBtn('gp-next', 'Go to the next page of thumbnails.', I.chevronRight(16), page === pages - 1)}
+        ${navBtn('gp-last', 'Go to the last page of thumbnails.', I.chevronsRight(16), page === pages - 1)}
+      </div></div>
+    </div>`;
+}
+
+/* ---------- Toolbar (Actions.tsx) ---------- */
+function toolbarHTML() {
+  const odc = !!S.sel && S.sel.mod === 'ODC_1', seg = !!S.sel && S.sel.mod === 'SEG_1';
+  const items = [
+    { t: 'Shortcut', icon: I.information, act: 'shortcuts' },
+    { t: 'Fit to frame', icon: I.fit },
+    { t: 'Default Zoom', icon: I.oneToOne },
+    { t: 'Rectangular Selection (Ctrl + 1)', icon: I.box(odc), dis: !odc, active: odc },
+    { t: 'Polygon Selection (Ctrl + 2)', icon: I.poly, dis: true },
+    { t: 'Brush Tool', icon: I.brush(seg), dis: !seg, active: seg },
+    { t: 'Line Tool (Ctrl + 3)', icon: I.line, dis: true },
+  ];
+  return `<ul class="flex items-center gap-6 px-4">${items.map((t) => `<span class="relative"><div data-tip="${esc(t.t)}"><li class="flex select-none flex-col items-center p-2 ${t.active ? 'text-f-primary' : ''} ${!t.dis ? 'opacity-100' : 'cursor-not-allowed opacity-30'}" ${t.act ? `data-act="${t.act}"` : ''}>${t.icon}</li></div></span>`).join('')}</ul>`;
+}
+
+/* ---------- Modals ---------- */
+const modalShell = (title, info, body, footer, style = '') => `
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 transition-opacity duration-300 opacity-100" role="dialog" aria-modal="true" style="${style}">
+    <div class="relative w-full max-w-md transform rounded-lg bg-white shadow-lg outline-none transition-transform duration-300 scale-100" tabindex="-1">
+      <div class="flex items-center justify-between border-b-[1px] p-5">
+        <h3 class="font-semibold flex items-center gap-1.5">${title}${CRA.infoTip(info)}</h3>
+        <span class="cursor-pointer" data-act="modal-close">${CRA.icon.close(16)}</span>
+      </div>
+      <div class="overflow-auto p-5">${body}</div>
+      ${footer ? `<div class="border-t-[1px] p-5">${footer}</div>` : ''}
+    </div>
+  </div>`;
+function nestedDatasets() {
+  const custom = (CRA.load().customFolders || []).map((f) => ({ id: f.id, name: f.name, dates: {} }));
+  return CRA.FOLDERS.concat(custom).slice().sort((a, b) => a.name.localeCompare(b.name));
+}
+const datesOf = (gp, slot) => (((nestedDatasets().find((f) => f.id === gp) || {}).dates || {})[slot] || []);
+const imagesOf = (date, slot) => Array.from({ length: date.images }, (_, k) => ({ id: String(k + 1), name: imageName(date.name, k + 1, parseInt(slot, 10)) }));
+function sourceBypass() {
+  const c = S.copy;
+  if (!c || c.mode !== 2 || !c.image) return [];
+  if (c.d === DATE.id) return marksOf(Number(c.image)).bypass;
+  const date = datesOf(c.gp, c.p).find((x) => x.id === c.d);
+  if (!date) return [];
+  return Object.entries(date.bypass || {}).filter(([, n]) => Number(c.image) <= n).map(([mod]) => mod);
+}
+function copyModalHTML() {
+  const c = S.copy;
+  const noMod = c.mods !== null && !c.mods.length;
+  const gps = nestedDatasets().map((f) => ({ id: f.id, name: f.name }));
+  const slots = CRA.SLOTS.slice().sort((a, b) => a.localeCompare(b)).map((s) => ({ id: s, name: s }));
+  const dates = c.gp && c.p ? datesOf(c.gp, c.p).map((x) => ({ id: x.id, name: x.name })) : [];
+  const date = dates.length ? datesOf(c.gp, c.p).find((x) => x.id === c.d) : null;
+  const imgs = date ? imagesOf(date, c.p) : [];
+  const srcBp = AFTER ? sourceBypass() : [];
+  const enabled = c.mods !== null;
+  const cms = `<div class="w-full max-w-[340px] rounded-lg border border-f-light-gray">
+      <div class="flex cursor-pointer select-none items-start gap-3 p-3" data-act="cms-toggle">${CRA.checkbox(enabled, false)}
+        <div class="flex flex-col"><span class="text-sm font-semibold">Choose modules to copy</span><span class="text-xs text-gray-500">${enabled ? 'Unchecked modules keep this image&#39;s current annotations.' : 'Off: annotations of all modules are copied.'}</span></div>
+      </div>
+      ${enabled ? `<div class="border-t border-f-light-gray">
+        <div class="flex items-center justify-between px-3 py-2 text-xs">
+          <span class="${c.mods.length ? 'text-gray-600' : 'font-medium text-red-500'}">${c.mods.length ? `${c.mods.length} of ${MODS.length} selected` : 'Select at least one module to copy.'}</span>
+          <div class="flex gap-3"><button type="button" class="font-medium text-f-primary disabled:opacity-40" data-act="cms-all" ${c.mods.length === MODS.length ? 'disabled' : ''}>Select all</button><button type="button" class="font-medium text-f-primary disabled:opacity-40" data-act="cms-clear" ${c.mods.length ? '' : 'disabled'}>Clear</button></div>
+        </div>
+        <div class="flex max-h-48 flex-col overflow-y-auto px-1 pb-2">${MODS.map((m, k) => `
+          <div class="flex cursor-pointer select-none items-center gap-3 rounded-md px-2 py-1.5 hover:bg-gray-100" data-act="cms-mod" data-mod="${m.name}">${CRA.checkbox(c.mods.includes(m.name), false)}<span class="text-sm">${k + 1}. ${m.name}</span>${srcBp.includes(m.name) ? PILL_BYPASSED_SM : ''}</div>`).join('')}</div>
+      </div>` : ''}
+    </div>`;
+  const body = `<div class="flex w-full flex-col items-center gap-4">
+      ${tipWrap(CRA.button('Copy Master Image Annotation', { attrs: 'data-act="copy-master"' }), "Copy this capture's master (reference) image annotations onto the current image.")}
+      ${tipWrap(CRA.button('Copy Dataset Image Annotation', { attrs: 'data-act="copy-dataset"' }), 'Copy annotations from another image in this dataset onto the current image.')}
+      ${c.show ? selectBtn('cp-gp', gps, c.gp, { placeholder: 'Select Grand Parent Dataset' }) : ''}
+      ${c.gp ? selectBtn('cp-p', slots, c.p, { placeholder: 'Select Parent Dataset', cls: 'w-[250px]' }) : ''}
+      ${c.p ? selectBtn('cp-d', dates, c.d, { placeholder: 'Select Sub Dataset', cls: 'w-[250px]' }) : ''}
+      ${c.d ? selectBtn('cp-img', imgs, c.image || '', { placeholder: 'Select Image', cls: 'w-[250px]' }) : ''}
+      ${cms}
+      ${c.mode === 1 ? '<div>Annotation will be copied from Master Image.</div>' : c.mode === 2 ? '<div>Annotation will be copied from Dataset Image.</div>' : ''}
+    </div>`;
+  const footer = `<div class="flex flex-row justify-center gap-4">
+      ${tipWrap(md('Copy and Save', 'success', 'data-act="copy-save"', noMod), "Copy the selected image's annotations onto the current image and save.")}
+      ${tipWrap(md('Copy All', 'success', 'data-act="copy-all"', !c.image || noMod), "Overwrites every image's annotation in this folder. Cannot be undone.")}
+      ${tipWrap(md('Discard and exit', 'danger', 'data-act="copy-close"', false), 'Close this dialog without copying anything.')}
+    </div>`;
+  return modalShell('Copy Annotation', AFTER ? COPY_TIP_AFTER : COPY_TIP_TODAY, body, footer, 'align-items:flex-start;padding-top:10vh');
+}
+function deleteModalHTML() {
+  const body = `<div class="mb-4">Are you sure you want to delete this annotation?</div>
+    <div class="flex flex-row-reverse gap-4">${tipWrap(CRA.button('Cancel', { cls: 'px-4', attrs: 'data-act="modal-close"' }), 'Keep this annotation and close this dialog.')}${tipWrap(CRA.button('Confirm', { cls: 'px-4', attrs: 'data-act="del-confirm"' }), 'Permanently delete this annotation.')}</div>`;
+  return modalShell('Delete Annotation', 'Confirms before permanently removing this annotation.', body, '');
+}
+function shortcutsHTML() {
+  return `<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"><div class="w-full max-w-sm rounded-lg bg-white p-6 shadow-lg">
+      <h2 class="mb-4 text-lg font-semibold inline-flex items-center gap-1.5">Keyboard Shortcuts${CRA.infoTip('Keyboard combinations that speed up annotating and editing shapes.')}</h2>
+      <ul class="space-y-2 text-sm"><li><b>Ctrl + C</b> — Copy</li><li><b>Ctrl + V</b> — Paste</li><li><b>Ctrl + 1</b> — Rectangular Selection</li><li><b>Ctrl + 2</b> — Polygon Selection</li><li><b>Ctrl + 3</b> — Line Tool</li><li><b>Ctrl + Hover</b> — Select Annotation</li></ul>
+      <div class="flex mt-3 justify-end">${tipWrap(CRA.button('Close', { attrs: 'data-act="modal-close"' }), 'Close this shortcuts reference.')}</div>
+    </div></div>`;
+}
+
+/* ---------- Table fullWidth (shared/ui/Table.tsx): a ResizeObserver sets every column to container width / columns ---------- */
+let TABLE_W = null;
+let TABLE_RO = [];
+function fitTables() {
+  TABLE_RO.forEach((ro) => ro.disconnect());
+  TABLE_RO = [];
+  document.querySelectorAll('[data-fullwidth-table]').forEach((box) => {
+    const cols = Array.from(box.querySelectorAll('col'));
+    const apply = () => {
+      const w = box.offsetWidth;
+      if (!w) return;
+      TABLE_W = cols.map(() => w / cols.length);
+      cols.forEach((c, k) => { c.style.width = TABLE_W[k] + 'px'; });
+    };
+    // First measure comes from the observer's initial callback, after the Tailwind styles exist (the real Table measures after
+    // mount). Widths are applied on the next frame, like React's re-render after setColumnWidth.
+    const ro = new ResizeObserver(() => requestAnimationFrame(apply));
+    ro.observe(box);
+    TABLE_RO.push(ro);
+  });
+}
+
+/* ---------- Render ---------- */
+function render() {
+  STORED = null;
+  DD = {};
+  closeDD();
+  const cw = Math.round(((window.innerWidth - 16 * 4) * 9) / 12);
+  const app = document.getElementById('app');
+  CRA.withScroll(app, () => {
+    app.innerHTML = `${railHTML()}
+    <div class="h-full min-h-screen md:ml-[80px]">
+      <div class="grid h-screen grid-cols-12 scroll-auto">
+        <div class="col-span-3 grid grid-rows-12 border-r-[1px] border-black" style="height:100vh">
+          <div class="relative z-40 col-span-full row-span-11 flex flex-col bg-white">
+            <h1 class="flex items-center gap-2 border-b-[1px] px-6 pb-6 pt-6 text-3xl font-bold">Annotation Job${AFTER ? CRA.infoTip(RULE_TIP, { size: 18 }) : ''}</h1>
+            <div class="mb-[80px] h-full flex-col items-center justify-center overflow-y-auto overflow-x-hidden" data-keep-scroll="left">
+              <div class="text-md w-full overflow-hidden text-ellipsis whitespace-nowrap px-3 py-3">${esc(imgName(S.img))}</div>
+              <div class="grow"><div class="flex flex-col gap-4 overflow-y-scroll p-3 pb-4">${MODS.map(moduleCard).join('')}</div></div>
+              <div class="flex w-full items-center justify-center py-1">${tipWrap(CRA.button('Copy Annotation', { attrs: 'data-act="copy-open"' }), 'Reuse annotations from the master image or another dataset image instead of starting from scratch.')}</div>
+              <div class="mb-20"></div>
+            </div>
+            <div class="absolute bottom-0 w-full border-t-[1px] border-black bg-white pt-2">
+              <div class="flex justify-center pb-2">${tipWrap(CRA.button('Save &amp; Next', { attrs: 'data-act="save-next"' }), "Saves this image's labels and moves to the next one.")}</div>
+              ${paginationHTML()}
+            </div>
+          </div>
+          <div class="row-span-1 flex items-center border-t-[1px] border-black bg-white px-6">${tipWrap(CRA.button('Exit', { variant: 'border', attrs: 'data-act="exit"' }), 'Leave the annotation workspace and return to the dataset list.')}</div>
+        </div>
+        <div class="col-span-9 row-span-11 flex flex-col items-center justify-center bg-[#EAEDF1]">
+          <div class="flex h-full w-full flex-col items-center justify-center gap-4" style="width:${cw}px;max-height:91.65vh">
+            <div style="width:100%;height:100%;display:flex;justify-content:center;align-items:center;overflow:hidden;background-color:#F0F0F0;cursor:grab">${canvasSVG(cw)}</div>
+          </div>
+          <div class="flex w-full grow justify-end border-t-[1px] border-black bg-white px-6">
+            <div class="flex h-full flex-row-reverse items-center justify-between bg-white">${toolbarHTML()}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${S.copy ? copyModalHTML() : ''}${S.del ? deleteModalHTML() : ''}${S.shortcuts ? shortcutsHTML() : ''}`;
+  });
+  fitTables();
+}
+
+/* ---------- Actions ---------- */
+function refreshHighlight() {
+  if (!S.highlight.length) return;
+  const inc = incomplete(S.img);
+  S.highlight = S.highlight.filter((x) => inc.includes(x));
+}
+function goTo(n, viaSave) {
+  const changed = n !== S.img;
+  S.img = n;
+  if (changed || viaSave) { S.open = null; S.sel = null; S.highlight = []; S.bulk = ''; TABLE_W = null; }
+  if (AFTER && viaSave && S.sticky.length) {
+    const m = marksOf(n);
+    let add = false;
+    S.sticky.forEach((mod) => { if (!m.bypass.includes(mod)) { m.bypass.push(mod); add = true; } });
+    if (add) LOCAL[n] = m;
+  }
+  render();
+}
+function doSaveNext(persist) {
+  const i = S.img;
+  if (!AFTER) {
+    const miss = todayMissing(i);
+    if (miss.length) { toast('error', `At least one instance of each of the classes should exist. Missing: ${miss.join(', ')}`, persist); return; }
+  } else {
+    const inc = incomplete(i);
+    if (inc.length) { S.highlight = inc; render(); toast('error', BLOCKED_TOAST, persist); return; }
+    saveMarks(i, marksOf(i));
+  }
+  S.saved.add(i);
+  goTo(Math.min(i + 1, TOTAL), true);
+  toast('success', 'Changes Saved', persist);
+}
+function toggleBypass(name) {
+  const i = S.img, m = marksOf(i);
+  const on = m.bypass.includes(name);
+  m.bypass = on ? m.bypass.filter((x) => x !== name) : m.bypass.concat(name);
+  S.sticky = on ? S.sticky.filter((x) => x !== name) : Array.from(new Set(S.sticky.concat(name)));
+  saveMarks(i, m);
+  CRA.update({ stickyBypass: S.sticky });
+  refreshHighlight();
+  render();
+}
+function toggleAbsent(cls) {
+  const i = S.img;
+  if (isDrawn(i, cls)) return;
+  const m = marksOf(i);
+  m.absent = m.absent.includes(cls) ? m.absent.filter((x) => x !== cls) : m.absent.concat(cls);
+  saveMarks(i, m);
+  refreshHighlight();
+  render();
+}
+function markRest(name) {
+  const i = S.img, mod = modByName(name), m = marksOf(i);
+  mod.canBeAbsent.filter((c) => folderHas(c) && !isDrawn(i, c) && !m.absent.includes(c)).forEach((c) => m.absent.push(c));
+  saveMarks(i, m);
+  refreshHighlight();
+  render();
+}
+function flash(id) {
+  S.hl = id;
+  render();
+  setTimeout(() => { if (S.hl === id) { S.hl = null; render(); } }, 2000);
+}
+function deleteShape() {
+  const { mod, id } = S.del, d = drawnOf(S.img);
+  if (mod === 'ODC_1') d.boxes = d.boxes.filter((b) => b.id !== id);
+  else d.masks = d.masks.filter((x) => x.id !== id);
+  S.del = null;
+  refreshHighlight();
+  render();
+}
+function onPick(key, val) {
+  const d = drawnOf(S.img);
+  if (key === 'icbulk') { S.bulk = val; d.ic = d.ic.map(() => val); }
+  else if (key.startsWith('ic:')) { d.ic[Number(key.slice(3))] = val; if (S.bulk && val !== S.bulk) S.bulk = ''; }
+  else if (key.startsWith('lbl:')) {
+    const [, mod, id] = key.split(':');
+    const s = (mod === 'ODC_1' ? d.boxes : d.masks).find((x) => x.id === id);
+    if (s) s.cls = val;
+  }
+  else if (key === 'cp-gp') Object.assign(S.copy, { gp: val, p: '', d: '', image: null });
+  else if (key === 'cp-p') Object.assign(S.copy, { p: val, d: '', image: null });
+  else if (key === 'cp-d') Object.assign(S.copy, { d: val, image: null });
+  else if (key === 'cp-img') S.copy.image = val;
+  refreshHighlight();
+  render();
+}
+function doCopy(all) {
+  const c = S.copy;
+  if (c.mode === 0 || (c.mode === 2 && !c.image)) { S.copy = null; render(); return; }
+  const mods = c.mods || MODS.map((m) => m.name);
+  let srcD, srcM;
+  if (c.mode === 1) { srcD = masterDrawn(); srcM = { bypass: [], absent: [] }; }
+  else if (c.d === DATE.id) { srcD = drawnOf(Number(c.image)); srcM = marksOf(Number(c.image)); }
+  else { srcD = baseDrawn(Math.min(Number(c.image), 77)); srcM = { bypass: sourceBypass(), absent: [] }; }
+  const self = c.mode === 2 && c.d === DATE.id ? Number(c.image) : -1;
+  const targets = all ? Array.from({ length: TOTAL }, (_, k) => k + 1).filter((n) => n !== self) : [S.img];
+  const marks = Object.assign({}, CRA.load().marks);
+  let copied = 0;
+  if (mods.includes('ODC_1')) copied += srcD.boxes.length;
+  if (mods.includes('IC_3')) copied += srcD.ic.length;
+  if (mods.includes('SEG_1')) copied += srcD.masks.length;
+  targets.forEach((t) => {
+    const d = drawnOf(t);
+    if (mods.includes('ODC_1')) d.boxes = srcD.boxes.map((b) => Object.assign({}, b));
+    if (mods.includes('IC_3')) d.ic = srcD.ic.slice();
+    if (mods.includes('SEG_1')) d.masks = srcD.masks.map((x) => Object.assign({}, x));
+    if (AFTER) {
+      const m = marksOf(t);
+      mods.forEach((name) => {
+        const mod = modByName(name);
+        m.bypass = m.bypass.filter((x) => x !== name).concat(srcM.bypass.includes(name) ? [name] : []);
+        m.absent = m.absent.filter((x) => !mod.classes.includes(x)).concat(srcM.absent.filter((x) => mod.classes.includes(x)));
+      });
+      marks[t] = { bypass: m.bypass, absent: m.absent.filter((x) => !isDrawn(t, x)) };
+      delete LOCAL[t];
+    }
+  });
+  if (AFTER) { CRA.update({ marks }); STORED = null; }
+  S.copy = null;
+  S.highlight = [];
+  render();
+  toast('success', `Copied ${copied} label${copied === 1 ? '' : 's'}${all ? ' to each image' : ''}.`);
+}
+
+/* ---------- Events ---------- */
+document.addEventListener('mouseover', (e) => { if (PINS.length && e.target.closest && e.target.closest('[data-tip]')) clearPins(); });
+document.addEventListener('click', (e) => {
+  clearPins();
+  const t = e.target;
+  const opt = t.closest('[data-dd-opt]');
+  if (opt) { const key = opt.closest('[data-dd-list]').getAttribute('data-dd-list'); closeDD(); onPick(key, opt.getAttribute('data-dd-opt')); return; }
+  const ddBtn = t.closest('[data-act="dd"]');
+  if (!t.closest('[data-dd-list]') && !ddBtn) closeDD();
+  if (S.grid.open && !t.closest('[data-grid]')) { S.grid.open = false; render(); }
+  const el = t.closest('[data-act]');
+  if (!el) return;
+  const act = el.getAttribute('data-act');
+  if (!act) return;
+  if (act === 'mod-toggle' && t.closest('[data-stop]')) return;
+  const mod = el.getAttribute('data-mod'), cls = el.getAttribute('data-cls');
+  switch (act) {
+    case 'rail-datasets': CRA.nav('datasets'); break;
+    case 'mod-toggle': {
+      const m = modByName(mod);
+      if (!moduleEnabled(m) || moduleNA(m)) return;
+      S.open = S.open === mod ? null : mod; S.sel = null; S.bulk = ''; TABLE_W = null; render(); break;
+    }
+    case 'bypass': toggleBypass(mod); break;
+    case 'chip': S.sel = S.sel && S.sel.mod === mod && S.sel.cls === cls ? null : { mod, cls }; render(); break;
+    case 'sel-cancel': S.sel = null; render(); break;
+    case 'absent': toggleAbsent(cls); break;
+    case 'rest': markRest(mod); break;
+    case 'dd': { const key = el.getAttribute('data-dd'); if (S.ddKey === key) closeDD(); else openDD(key, el); break; }
+    case 'view': flash(el.getAttribute('data-shape')); break;
+    case 'sa-view': flash('sa' + el.getAttribute('data-k')); break;
+    case 'del': S.del = { mod, id: el.getAttribute('data-shape') }; render(); break;
+    case 'del-confirm': deleteShape(); break;
+    case 'modal-close': S.del = null; S.copy = null; S.shortcuts = false; render(); break;
+    case 'copy-open': S.copy = { mode: 0, show: false, gp: '', p: '', d: '', image: null, mods: null }; render(); break;
+    case 'copy-master': Object.assign(S.copy, { mode: 1, show: false, gp: '', p: '', d: '', image: null }); render(); break;
+    case 'copy-dataset': { const c = S.copy; c.mode = c.show ? 0 : 2; c.show = !c.show; Object.assign(c, { gp: '', p: '', d: '', image: null }); render(); break; }
+    case 'cms-toggle': S.copy.mods = S.copy.mods ? null : MODS.map((m) => m.name); render(); break;
+    case 'cms-mod': { const ms = S.copy.mods; if (!ms) return; S.copy.mods = ms.includes(mod) ? ms.filter((x) => x !== mod) : ms.concat(mod); render(); break; }
+    case 'cms-all': S.copy.mods = MODS.map((m) => m.name); render(); break;
+    case 'cms-clear': S.copy.mods = []; render(); break;
+    case 'copy-save': doCopy(false); break;
+    case 'copy-all': doCopy(true); break;
+    case 'copy-close': S.copy = null; render(); break;
+    case 'save-next': doSaveNext(false); break;
+    case 'pg-back5': goTo(Math.max(S.img - 5, 1)); break;
+    case 'pg-prev': if (S.img > 1) goTo(S.img - 1); break;
+    case 'pg-next': if (S.img < TOTAL) goTo(S.img + 1); break;
+    case 'pg-fwd5': goTo(Math.min(S.img + 5, TOTAL)); break;
+    case 'pg-num': goTo(Number(el.getAttribute('data-n'))); break;
+    case 'grid-toggle': S.grid.open = !S.grid.open; if (S.grid.open) S.grid.page = pageOf(S.img); render(); break;
+    case 'grid-cell': S.grid.open = false; goTo(Number(el.getAttribute('data-n'))); break;
+    case 'gp-first': S.grid.page = 0; render(); break;
+    case 'gp-prev': S.grid.page = Math.max(0, S.grid.page - 1); render(); break;
+    case 'gp-next': S.grid.page = Math.min(gridPages() - 1, S.grid.page + 1); render(); break;
+    case 'gp-last': S.grid.page = gridPages() - 1; render(); break;
+    case 'gp-page': S.grid.page = Number(el.getAttribute('data-p')); render(); break;
+    case 'exit': if (AFTER) CRA.update({ stickyBypass: [] }); CRA.nav('datasets'); break;
+    case 'shortcuts': S.shortcuts = true; render(); break;
+    default: break;
+  }
+});
+document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('[data-grid-search]')) S.grid.search = e.target.value; });
+document.addEventListener('change', (e) => {
+  if (e.target.matches && e.target.matches('[data-grid-filter]')) { S.grid.filter = e.target.value; S.grid.page = pageOf(S.img); render(); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches && e.target.matches('[data-grid-search]') && e.key === 'Enter') {
+    const n = parseInt(S.grid.search, 10);
+    const idx = gridList().indexOf(n);
+    if (idx >= 0) S.grid.page = Math.floor(idx / 30);
+    S.grid.search = '';
+    render();
+    const inp = document.querySelector('[data-grid-search]');
+    if (inp) inp.focus();
+  }
+  if (e.key === 'Escape' && (S.copy || S.del || S.shortcuts)) { S.copy = null; S.del = null; S.shortcuts = false; render(); }
+});
+let lastW = window.innerWidth;
+window.addEventListener('resize', () => { if (window.innerWidth !== lastW) { lastW = window.innerWidth; render(); } });
+CRA.onStateChange(() => { STORED = null; render(); });
+
+/* ---------- Start ---------- */
+S.img = sc.img;
+S.open = sc.open || null;
+S.sticky = AFTER ? (sc.sticky || []).slice() : [];
+if (sc.local) Object.keys(sc.local).forEach((k) => { LOCAL[k] = JSON.parse(JSON.stringify(sc.local[k])); });
+if (AFTER) CRA.update({ stickyBypass: S.sticky });
+if (sc.grid) { S.grid.open = true; S.grid.filter = AFTER ? 'SEG_1' : 'all'; S.grid.page = pageOf(S.img); }
+if (sc.copy) S.copy = { mode: 2, show: true, gp: 'mixed', p: SLOT_NAME, d: DATE.id, image: '21', mods: MODS.map((m) => m.name) };
+render();
+if (sc.press || PRESSED) doSaveNext(true);
+if (sc.pin && !PRESSED) {
+  const pin = () => { const el = document.querySelector(sc.pin); if (el) { clearPins(); pinTip(el); } };
+  (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => setTimeout(pin, 400));
+}
+CRA.mountModeSwitch();
+})();
+</script>
+</body>
+</html>
